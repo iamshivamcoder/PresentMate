@@ -12,42 +12,75 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 class SessionReminderReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
+        val appContext = context.applicationContext
         when (intent.action) {
-            SessionReminderScheduler.ACTION_ALARM -> {
-                // Fix #17 — check leave-day suppression before firing
-                val leavePrefs = context.getSharedPreferences("session_reminder_leave", Context.MODE_PRIVATE)
-                val today = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.getDefault())
-                    .format(java.util.Date())
-                val isLeaveDay = leavePrefs.getBoolean(today, false)
+            SessionReminderScheduler.ACTION_ALARM,
+            ReminderSnoozeScheduler.ACTION_SNOOZE -> {
+                val isDailyAlarm = intent.action == SessionReminderScheduler.ACTION_ALARM
+                val pendingResult = goAsync()
+                CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                    try {
+                        // 1. Respect reminder enabled preference
+                        if (!SessionReminderScheduler.isReminderEnabled(appContext)) {
+                            Log.d("SessionReminderReceiver", "Reminders disabled — suppressing notification")
+                            ReminderSnoozeScheduler.cancel(appContext)
+                            return@launch
+                        }
 
-                if (!isLeaveDay) {
-                    SessionReminderNotificationUtils.showSessionReminderNotification(context)
-                } else {
-                    Log.d("SessionReminderReceiver", "Leave day suppression active — skipping notification")
+                        // 2. Reschedule next daily alarm only for ACTION_ALARM (not snooze)
+                        if (isDailyAlarm) {
+                            SessionReminderScheduler.scheduleNext(appContext)
+                        }
+
+                        // Fix #17 — check leave-day suppression before firing
+                        val leavePrefs = appContext.getSharedPreferences("session_reminder_leave", Context.MODE_PRIVATE)
+                        val today = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.getDefault())
+                            .format(java.util.Date())
+                        val isLeaveDay = leavePrefs.getBoolean(today, false)
+                        if (isLeaveDay) {
+                            Log.d("SessionReminderReceiver", "Leave day suppression active — skipping notification")
+                            ReminderSnoozeScheduler.cancel(appContext)
+                            return@launch
+                        }
+
+                        // 4. Suppress notification if an active session already exists
+                        val uid = FirebaseAuth.getInstance().currentUser?.uid ?: "unassigned"
+                        val db = PresentMateDatabase.getDatabase(appContext)
+                        val ongoing = db.attendanceDao().getOngoingSession(uid)
+                        if (ongoing != null) {
+                            Log.d("SessionReminderReceiver", "Active session exists — suppressing notification")
+                            ReminderSnoozeScheduler.cancel(appContext)
+                            return@launch
+                        }
+
+                        // 5. Show session reminder notification
+                        SessionReminderNotificationUtils.showSessionReminderNotification(appContext)
+                    } catch (e: Exception) {
+                        Log.e("SessionReminderReceiver", "Failed to process reminder action=${intent.action}", e)
+                    } finally {
+                        pendingResult.finish()
+                    }
                 }
-                // Always schedule the next alarm, leave day or not
-                SessionReminderScheduler.scheduleNext(context)
             }
             SessionReminderNotificationUtils.ACTION_YESS -> {
-                // Dismiss notification
-                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE)
+                // Dismiss notification and cancel any pending snooze
+                val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE)
                     as android.app.NotificationManager
                 nm.cancel(SessionReminderNotificationUtils.NOTIFICATION_ID)
+                ReminderSnoozeScheduler.cancel(appContext)
 
                 // Start a session in the database
-                val db = PresentMateDatabase.getDatabase(context)
-                val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-                scope.launch {
+                val pendingResult = goAsync()
+                val db = PresentMateDatabase.getDatabase(appContext)
+                CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
                     try {
-                        // getOngoingSession is blocking – call from IO dispatcher
-                        val ongoing = withContext(Dispatchers.IO) {
-                            db.attendanceDao().getOngoingSession((com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.uid ?: "unassigned"))
-                        }
+                        val uid = FirebaseAuth.getInstance().currentUser?.uid ?: "unassigned"
+                        // getOngoingSession is blocking – already running on IO dispatcher
+                        val ongoing = db.attendanceDao().getOngoingSession(uid)
                         if (ongoing == null) {
                             val now = System.currentTimeMillis()
                             // Use today's midnight for 'date' field to match the ViewModel convention
@@ -60,7 +93,7 @@ class SessionReminderReceiver : BroadcastReceiver() {
                             }
                             val todayMidnight = calendar.timeInMillis
                             db.attendanceDao().insertRecord(
-                                AttendanceRecord(userId = com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.uid ?: "unassigned", date = todayMidnight, timeIn = now, timeOut = null)
+                                AttendanceRecord(userId = uid, date = todayMidnight, timeIn = now, timeOut = null)
                             )
                             Log.d("SessionReminder", "Session started via 'Yess' notification")
                         } else {
@@ -68,6 +101,8 @@ class SessionReminderReceiver : BroadcastReceiver() {
                         }
                     } catch (e: Exception) {
                         Log.e("SessionReminder", "Failed to start session", e)
+                    } finally {
+                        pendingResult.finish()
                     }
                 }
             }

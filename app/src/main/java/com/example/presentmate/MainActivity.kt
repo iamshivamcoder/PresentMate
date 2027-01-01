@@ -57,7 +57,9 @@ class MainActivity : ComponentActivity() {
         }
 
         // Ensure alarms are always scheduled
-        SessionReminderScheduler.ensureScheduled(this)
+        if (SessionReminderScheduler.isReminderEnabled(this)) {
+            SessionReminderScheduler.ensureScheduled(this)
+        }
         StepWindowScheduler.ensureScheduled(this)
         StepSyncWorker.schedulePeriodicSync(this)
 

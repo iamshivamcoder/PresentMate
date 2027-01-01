@@ -7,6 +7,11 @@ import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.text.SimpleDateFormat
+import java.time.Instant
+import java.time.LocalDate
+import java.time.LocalTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Date
 import java.util.Locale
 
@@ -16,8 +21,8 @@ import java.util.Locale
  */
 object DataTransferManager {
     
-    private val dateFormat = SimpleDateFormat("yyyy-MM-dd", Locale.US)
-    private val timeFormat = SimpleDateFormat("HH:mm:ss", Locale.US)
+    private val localDateFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd", Locale.US)
+    private val localTimeFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss", Locale.US)
     private val exportDateFormat = SimpleDateFormat("yyyy-MM-dd_HH-mm", Locale.US)
     
     /**
@@ -41,15 +46,20 @@ object DataTransferManager {
         records: List<AttendanceRecord>
     ): ExportResult {
         return try {
+            val zone = ZoneId.systemDefault()
             context.contentResolver.openOutputStream(uri)?.use { outputStream ->
                 OutputStreamWriter(outputStream, Charsets.UTF_8).use { writer ->
                     // Write CSV header
                     writer.write("ID,Date,TimeIn,TimeOut,DurationMinutes\n")
                     
                     for (record in records) {
-                        val dateStr = dateFormat.format(Date(record.date))
-                        val timeInStr = record.timeIn?.let { timeFormat.format(Date(it)) } ?: ""
-                        val timeOutStr = record.timeOut?.let { timeFormat.format(Date(it)) } ?: ""
+                        val dateStr = Instant.ofEpochMilli(record.date).atZone(zone).toLocalDate().format(localDateFormatter)
+                        val timeInStr = record.timeIn?.let {
+                            Instant.ofEpochMilli(it).atZone(zone).toLocalTime().format(localTimeFormatter)
+                        } ?: ""
+                        val timeOutStr = record.timeOut?.let {
+                            Instant.ofEpochMilli(it).atZone(zone).toLocalTime().format(localTimeFormatter)
+                        } ?: ""
                         
                         val durationMinutes = if (record.timeIn != null && record.timeOut != null) {
                             maxOf(0L, (record.timeOut - record.timeIn) / (1000 * 60))
@@ -82,6 +92,7 @@ object DataTransferManager {
     ): ImportResult {
         return try {
             val records = mutableListOf<AttendanceRecord>()
+            val zone = ZoneId.systemDefault()
             
             context.contentResolver.openInputStream(uri)?.use { inputStream ->
                 BufferedReader(InputStreamReader(inputStream, Charsets.UTF_8)).use { reader ->
@@ -103,17 +114,21 @@ object DataTransferManager {
                         
                         try {
                             // Parse date (column 1)
-                            val date = dateFormat.parse(parts[1].trim())?.time
-                                ?: continue
+                            val localDate = LocalDate.parse(parts[1].trim(), localDateFormatter)
+                            val date = localDate.atStartOfDay(zone).toInstant().toEpochMilli()
                             
-                            // Parse timeIn (column 2) - may be empty
-                            val timeIn = if (parts[2].trim().isNotEmpty()) {
-                                timeFormat.parse(parts[2].trim())?.time
+                            // Parse timeIn (column 2) anchored to record date - may be empty
+                            val timeInStr = parts[2].trim()
+                            val timeIn = if (timeInStr.isNotEmpty()) {
+                                val localTime = LocalTime.parse(timeInStr, localTimeFormatter)
+                                localDate.atTime(localTime).atZone(zone).toInstant().toEpochMilli()
                             } else null
                             
-                            // Parse timeOut (column 3) - may be empty
-                            val timeOut = if (parts[3].trim().isNotEmpty()) {
-                                timeFormat.parse(parts[3].trim())?.time
+                            // Parse timeOut (column 3) anchored to record date - may be empty
+                            val timeOutStr = parts[3].trim()
+                            val timeOut = if (timeOutStr.isNotEmpty()) {
+                                val localTime = LocalTime.parse(timeOutStr, localTimeFormatter)
+                                localDate.atTime(localTime).atZone(zone).toInstant().toEpochMilli()
                             } else null
                             
                             records.add(

@@ -3,7 +3,7 @@ package com.example.presentmate.ui.components
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -22,10 +22,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.presentmate.db.AttendanceRecord
 import com.example.presentmate.ui.screens.DailySummary
 import com.example.presentmate.utils.DateTimeFormatters
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
+import java.util.Date
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -34,6 +36,7 @@ fun DailyAnalysisBottomSheet(
     onDismissRequest: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
+    val records = remember(summary.records) { summary.records.sortedBy { it.timeIn ?: 0L } }
 
     ModalBottomSheet(
         onDismissRequest = onDismissRequest,
@@ -41,17 +44,53 @@ fun DailyAnalysisBottomSheet(
         dragHandle = { BottomSheetDefaults.DragHandle() },
         containerColor = MaterialTheme.colorScheme.surface
     ) {
-        Column(
+        LazyColumn(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 24.dp)
-                .padding(bottom = 32.dp)
+                .padding(horizontal = 24.dp),
+            contentPadding = PaddingValues(bottom = 32.dp)
         ) {
-            HeaderSection(summary = summary)
-            Spacer(modifier = Modifier.height(24.dp))
-            QuickStatsSection(summary = summary)
-            Spacer(modifier = Modifier.height(24.dp))
-            DetailedTimelineSection(summary = summary)
+            item(key = "header") {
+                HeaderSection(summary = summary)
+                Spacer(modifier = Modifier.height(24.dp))
+            }
+
+            item(key = "quick_stats") {
+                QuickStatsSection(records = records)
+                Spacer(modifier = Modifier.height(24.dp))
+            }
+
+            item(key = "timeline_header") {
+                Text(
+                    text = "Session Timeline",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(bottom = 12.dp)
+                )
+            }
+
+            if (records.isEmpty()) {
+                item(key = "timeline_empty") {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(32.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("No session records found.")
+                    }
+                }
+            } else {
+                itemsIndexed(
+                    items = records,
+                    key = { _, record -> record.id }
+                ) { index, record ->
+                    TimelineSessionItem(
+                        record = record,
+                        isLast = index == records.lastIndex
+                    )
+                }
+            }
         }
     }
 }
@@ -81,13 +120,26 @@ private fun HeaderSection(summary: DailySummary) {
 }
 
 @Composable
-private fun QuickStatsSection(summary: DailySummary) {
-    val records = summary.records.sortedBy { it.timeIn ?: 0L }
+private fun QuickStatsSection(records: List<AttendanceRecord>) {
+    val completedRecords = records.filter { record ->
+        val timeIn = record.timeIn
+        val timeOut = record.timeOut
+        timeIn != null && timeOut != null && timeOut > timeIn
+    }
+    val totalCompletedDuration = completedRecords.sumOf { (it.timeOut!! - it.timeIn!!) }
     val totalSessions = records.size
-    val averageDuration = if (totalSessions > 0) summary.totalDurationMillis / totalSessions else 0L
-    
-    val firstIn = records.firstOrNull()?.timeIn
-    val lastOut = records.lastOrNull()?.timeOut
+    val averageDuration = if (completedRecords.isNotEmpty()) {
+        totalCompletedDuration / completedRecords.size
+    } else 0L
+
+    val firstIn = records.mapNotNull { it.timeIn }.minOrNull()
+    val lastOut = records
+        .filter { record ->
+            val timeOut = record.timeOut
+            timeOut != null && timeOut > (record.timeIn ?: 0L)
+        }
+        .maxByOrNull { it.timeOut!! }
+        ?.timeOut
 
     val timeFormatter = remember { DateTimeFormatters.timeFormat }
 
@@ -101,7 +153,7 @@ private fun QuickStatsSection(summary: DailySummary) {
             StatCard(
                 icon = Icons.Default.FirstPage,
                 label = "First In",
-                value = firstIn?.let { timeFormatter.format(it) } ?: "--:--"
+                value = firstIn?.let { timeFormatter.format(Date(it)) } ?: "--:--"
             )
         }
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -113,7 +165,7 @@ private fun QuickStatsSection(summary: DailySummary) {
             StatCard(
                 icon = Icons.Default.LastPage,
                 label = "Last Out",
-                value = lastOut?.let { timeFormatter.format(it) } ?: "Ongoing"
+                value = lastOut?.let { timeFormatter.format(Date(it)) } ?: "Ongoing"
             )
         }
     }
@@ -165,106 +217,105 @@ private fun StatCard(icon: ImageVector, label: String, value: String) {
 }
 
 @Composable
-private fun DetailedTimelineSection(summary: DailySummary) {
-    val records = summary.records.sortedBy { it.timeIn ?: 0L }
+private fun TimelineSessionItem(
+    record: AttendanceRecord,
+    isLast: Boolean
+) {
     val timeFormatter = remember { DateTimeFormatters.timeFormat }
+    val timeIn = record.timeIn
+    val timeOut = record.timeOut
+    val durationStr = when {
+        timeIn != null && timeOut != null && timeOut > timeIn ->
+            DateTimeFormatters.formatDuration(timeOut - timeIn)
+        timeOut == null -> "Ongoing"
+        else -> "Invalid"
+    }
 
-    Text(
-        text = "Session Timeline",
-        style = MaterialTheme.typography.titleMedium,
-        fontWeight = FontWeight.SemiBold,
-        modifier = Modifier.padding(bottom = 12.dp)
-    )
-
-    if (records.isEmpty()) {
-        Box(modifier = Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
-            Text("No session records found.")
-        }
-    } else {
-        LazyColumn(
-            modifier = Modifier.fillMaxWidth(),
-            contentPadding = PaddingValues(bottom = 16.dp)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(IntrinsicSize.Min)
+            .padding(vertical = 8.dp),
+        verticalAlignment = Alignment.Top
+    ) {
+        // Timeline line indicator
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier
+                .padding(end = 16.dp, top = 6.dp)
+                .fillMaxHeight()
         ) {
-            items(records) { record ->
-                val durationStr = if (record.timeIn != null && record.timeOut != null) {
-                    DateTimeFormatters.formatDuration(record.timeOut - record.timeIn)
-                } else {
-                    "Ongoing"
+            Box(
+                modifier = Modifier
+                    .size(12.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primary)
+            )
+            if (!isLast) {
+                Box(
+                    modifier = Modifier
+                        .width(2.dp)
+                        .weight(1f)
+                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.3f))
+                )
+            }
+        }
+
+        // Session Details
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .padding(16.dp)
+                    .fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            Icons.Default.PlayArrow,
+                            contentDescription = "Start",
+                            modifier = Modifier.size(16.dp),
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = timeIn?.let { timeFormatter.format(Date(it)) } ?: "N/A",
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            Icons.Default.Stop,
+                            contentDescription = "End",
+                            modifier = Modifier.size(16.dp),
+                            tint = MaterialTheme.colorScheme.error
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = timeOut?.let { timeFormatter.format(Date(it)) } ?: "Ongoing",
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                    }
                 }
 
-                Row(
+                Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(MaterialTheme.colorScheme.secondaryContainer)
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
                 ) {
-                    // Timeline line indicator
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier.padding(end = 16.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(12.dp)
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.primary)
-                        )
-                        Box(
-                            modifier = Modifier
-                                .width(2.dp)
-                                .height(40.dp)
-                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.3f))
-                        )
-                    }
-
-                    // Session Details
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .padding(16.dp)
-                                .fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(Icons.Default.PlayArrow, contentDescription = "Start", modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text(
-                                        text = record.timeIn?.let { timeFormatter.format(it) } ?: "N/A",
-                                        style = MaterialTheme.typography.bodyMedium
-                                    )
-                                }
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(Icons.Default.Stop, contentDescription = "End", modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.error)
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text(
-                                        text = record.timeOut?.let { timeFormatter.format(it) } ?: "Ongoing",
-                                        style = MaterialTheme.typography.bodyMedium
-                                    )
-                                }
-                            }
-                            
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(MaterialTheme.colorScheme.secondaryContainer)
-                                    .padding(horizontal = 12.dp, vertical = 6.dp)
-                            ) {
-                                Text(
-                                    text = durationStr,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                        }
-                    }
+                    Text(
+                        text = durationStr,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        fontWeight = FontWeight.Bold
+                    )
                 }
             }
         }

@@ -1,5 +1,7 @@
 package com.example.presentmate
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.consumeWindowInsets
@@ -15,6 +17,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavDestination.Companion.hierarchy
@@ -23,14 +26,14 @@ import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
-import androidx.navigation.compose.rememberNavController
 import androidx.navigation.compose.navigation
-import androidx.navigation.navigation
-import com.example.presentmate.MainActivity
+import androidx.navigation.compose.rememberNavController
 import com.example.presentmate.ui.components.SessionReminderDialog
 import com.example.presentmate.ui.components.StudyRecapDialog
 import com.example.presentmate.ui.screens.*
 import com.example.presentmate.ui.screens.auth.*
+import com.example.presentmate.ui.theme.LocalAppBackgroundBrush
+import com.example.presentmate.ui.theme.LocalIsVibrantTheme
 import kotlinx.coroutines.launch
 
 // Sealed class for Navigation items
@@ -57,16 +60,19 @@ fun AppNavigation() {
     val navController = rememberNavController()
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val scope = rememberCoroutineScope()
+    val isVibrant = LocalIsVibrantTheme.current
+    val bgBrush = LocalAppBackgroundBrush.current
 
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = navBackStackEntry?.destination
     val currentRoute = currentDestination?.route
+    val baseRoute = currentRoute?.substringBefore("?")
 
-    val isHomeScreen = currentRoute == Screen.Home.route
+    val isHomeScreen = baseRoute == Screen.Home.route
 
-    var currentScreenTitle = navItems.find { it.route == currentDestination?.route }?.label
+    var currentScreenTitle = navItems.find { it.route == baseRoute }?.label
     if (currentScreenTitle == null) { // Handle titles for screens not in bottom nav
-        currentScreenTitle = when (currentDestination?.route) {
+        currentScreenTitle = when (baseRoute) {
             "recycleBin" -> "Recycle Bin"
             "helpScreen" -> "Help"
             "whyPresentMateScreen" -> "Why Present Mate?"
@@ -77,22 +83,27 @@ fun AppNavigation() {
             "preferences" -> "Preferences"
             "notificationPreferences" -> "Notification Preferences"
             "aiPreferences" -> "AI Settings"
+            "overviewPreferences" -> "Overview Preferences"
             "themePreferences" -> "App Theme"
             "changelog" -> "Changelog"
             "troubleshootScreen" -> "Troubleshoot"
+            "manageProfile" -> "Manage Profile"
+            "streakInsights" -> "Streak Insights"
             else -> "Present Mate"
         }
     }
 
     val authRoutes = listOf("welcome", "login", "signup", "reset_password")
-    val routesWithoutBottomBar = listOf("locationPickerScreen", "aiAssistant", "chatHistory") + authRoutes
-    val routesWithCustomTopBar = listOf("locationPickerScreen", "aiAssistant", "chatHistory") + authRoutes
+    val routesWithoutBottomBar = listOf("locationPickerScreen", "aiAssistant", "chatHistory", "developer_ideas", "manageProfile") + authRoutes
+    val routesWithCustomTopBar = listOf("locationPickerScreen", "aiAssistant", "chatHistory", "developer_ideas") + authRoutes
 
     ModalNavigationDrawer(
         drawerState = drawerState,
         gesturesEnabled = isHomeScreen, // Only enable gestures on the home screen
         drawerContent = {
-            ModalDrawerSheet {
+            ModalDrawerSheet(
+                drawerContainerColor = if (isVibrant) Color(0xF0121638) else DrawerDefaults.modalContainerColor
+            ) {
                 Spacer(Modifier.height(12.dp))
                 navItems.forEach { screen ->
                     NavigationDrawerItem(
@@ -117,46 +128,56 @@ fun AppNavigation() {
             }
         }
     ) {
-        Scaffold(
-            topBar = {
-                if (currentRoute !in routesWithCustomTopBar) {
-                    AppTopBar(title = currentScreenTitle,
-                        isHomeScreen = isHomeScreen,
-                        onMenuClick = {
-                            scope.launch {
-                                drawerState.open()
-                            }
-                        },
-                        onBackClick = { navController.popBackStack() }
-                    )
-                }
-            },
-            bottomBar = {
-                if (currentRoute !in routesWithoutBottomBar) {
-                    AppBottomNavigationBar(navController = navController)
-                }
-            },
-            contentWindowInsets = WindowInsets(0),
-            modifier = Modifier.fillMaxSize()
-        ) { innerPadding ->
-            val context = LocalContext.current
-            val searchHistoryRepository = remember { SearchHistoryRepository(context) }
-            val database = remember { com.example.presentmate.db.PresentMateDatabase.getDatabase(context) }
-            val savedPlacesRepository = remember { com.example.presentmate.data.SavedPlacesRepository(database.savedPlaceDao()) }
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .then(
+                    if (bgBrush != null) Modifier.background(bgBrush)
+                    else Modifier.background(MaterialTheme.colorScheme.background)
+                )
+        ) {
+            Scaffold(
+                containerColor = if (isVibrant) Color.Transparent else MaterialTheme.colorScheme.background,
+                topBar = {
+                    if (baseRoute !in routesWithCustomTopBar) {
+                        AppTopBar(
+                            title = currentScreenTitle,
+                            isHomeScreen = isHomeScreen,
+                            onMenuClick = {
+                                scope.launch {
+                                    drawerState.open()
+                                }
+                            },
+                            onBackClick = { navController.popBackStack() }
+                        )
+                    }
+                },
+                bottomBar = {
+                    if (baseRoute !in routesWithoutBottomBar) {
+                        AppBottomNavigationBar(navController = navController)
+                    }
+                },
+                contentWindowInsets = WindowInsets(0),
+                modifier = Modifier.fillMaxSize()
+            ) { innerPadding ->
+                val context = LocalContext.current
+                val searchHistoryRepository = remember { SearchHistoryRepository(context) }
+                val database = remember { com.example.presentmate.db.PresentMateDatabase.getDatabase(context) }
+                val savedPlacesRepository = remember { com.example.presentmate.data.SavedPlacesRepository(database.savedPlaceDao()) }
 
-            val startRoute = if (com.google.firebase.auth.FirebaseAuth.getInstance().currentUser != null) {
-                Screen.Home.route
-            } else {
-                "auth_graph"
-            }
+                val startRoute = if (com.google.firebase.auth.FirebaseAuth.getInstance().currentUser != null) {
+                    Screen.Home.route
+                } else {
+                    "auth_graph"
+                }
 
-            NavHost(
-                navController = navController,
-                startDestination = startRoute,
-                modifier = Modifier
-                    .padding(innerPadding)
-                    .consumeWindowInsets(innerPadding)
-            ) {
+                NavHost(
+                    navController = navController,
+                    startDestination = startRoute,
+                    modifier = Modifier
+                        .padding(innerPadding)
+                        .consumeWindowInsets(innerPadding)
+                ) {
                 navigation(startDestination = "welcome", route = "auth_graph") {
                     composable("welcome") {
                         com.example.presentmate.ui.theme.auth.AuthTheme {
@@ -199,7 +220,12 @@ fun AppNavigation() {
                     }
                 }
                 composable(Screen.Home.route) { AttendanceScreen(navController = navController) }
-                composable(Screen.Overview.route) { OverviewScreen() }
+                composable(Screen.Overview.route) {
+                    OverviewScreen(
+                        onNavigateToStreakInsights = { navController.navigate("streakInsights") }
+                    )
+                }
+                composable("streakInsights") { StreakInsightsScreen() }
                 composable(Screen.Location.route) { LocationScreen(navController = navController) }
                 composable("locationPickerScreen") {
                     LocationPickerScreen(
@@ -251,9 +277,10 @@ fun AppNavigation() {
                 composable("changelog") { ChangelogScreen() }
                 composable("troubleshootScreen") { TroubleshootScreen(navController = navController) }
                 composable("manageProfile") {
-                    com.example.presentmate.ui.screens.ManageProfileScreen(
+                    ManageProfileScreen(
                         onNavigateBack = { navController.popBackStack() }
                     )
+                }
                 }
             }
         }
@@ -292,8 +319,12 @@ fun AppNavigation() {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AppTopBar(title: String, isHomeScreen: Boolean, onMenuClick: () -> Unit, onBackClick: () -> Unit) {
+    val isVibrant = LocalIsVibrantTheme.current
     TopAppBar(
         title = { Text(title) },
+        colors = TopAppBarDefaults.topAppBarColors(
+            containerColor = if (isVibrant) Color.Transparent else MaterialTheme.colorScheme.surface
+        ),
         navigationIcon = {
             if (isHomeScreen) {
                 IconButton(onClick = onMenuClick) {
@@ -310,7 +341,10 @@ fun AppTopBar(title: String, isHomeScreen: Boolean, onMenuClick: () -> Unit, onB
 
 @Composable
 fun AppBottomNavigationBar(navController: NavHostController) {
-    NavigationBar {
+    val isVibrant = LocalIsVibrantTheme.current
+    NavigationBar(
+        containerColor = if (isVibrant) Color(0xD9101538) else NavigationBarDefaults.containerColor
+    ) {
         val navBackStackEntry by navController.currentBackStackEntryAsState()
         val currentDestination = navBackStackEntry?.destination
 

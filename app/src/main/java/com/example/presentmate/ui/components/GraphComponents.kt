@@ -12,6 +12,10 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import java.time.temporal.ChronoUnit
+import kotlin.math.roundToInt
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.LinearEasing
@@ -108,7 +112,7 @@ fun GraphSection(
     stats: GraphStats,
     onViewTypeChange: (GraphViewType) -> Unit,
     onDateChange: (LocalDate) -> Unit,
-    weeklyGoalHours: Float = 10f // Default weekly study goal
+    weeklyGoalHours: Float = 40f // Default weekly study goal
 ) {
     var animationPlayed by remember { mutableStateOf(false) }
 
@@ -197,7 +201,10 @@ fun GraphSection(
                 }
                 Text(
                     text = when (viewType) {
-                        GraphViewType.WEEKLY -> "Week of ${displayDate.with(WeekFields.of(Locale.getDefault()).firstDayOfWeek).format(DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM))}"
+                        GraphViewType.WEEKLY -> {
+                            val startOfWeek = displayDate.with(WeekFields.of(Locale.getDefault()).dayOfWeek(), 1L)
+                            "Week of ${startOfWeek.format(DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM))}"
+                        }
                         GraphViewType.MONTHLY -> displayDate.format(DateTimeFormatter.ofPattern("MMMM yyyy", Locale.getDefault()))
                         GraphViewType.YEARLY -> displayDate.format(DateTimeFormatter.ofPattern("yyyy", Locale.getDefault()))
                     },
@@ -230,7 +237,8 @@ fun GraphSection(
                 EnhancedBarChart(
                     data = data,
                     animationPlayed = animationPlayed,
-                    studyGoal = if (viewType == GraphViewType.YEARLY) (weeklyGoalHours * 52f) / 12f else weeklyGoalHours / 7f
+                    studyGoal = if (viewType == GraphViewType.YEARLY) (weeklyGoalHours * 52f) / 12f else weeklyGoalHours / 7f,
+                    goalLabel = if (viewType == GraphViewType.YEARLY) "Monthly Goal" else "Daily Goal"
                 )
             }
 
@@ -243,7 +251,8 @@ fun GraphSection(
                     GraphViewType.MONTHLY -> weeklyGoalHours * (displayDate.lengthOfMonth() / 7f)
                     GraphViewType.YEARLY -> weeklyGoalHours * 52f
                 },
-                viewType = viewType
+                viewType = viewType,
+                displayDate = displayDate
             )
         }
     }
@@ -292,7 +301,8 @@ fun EmptyStateCard() {
 fun GoalProgressIndicator(
     currentProgress: Float,
     goal: Float,
-    viewType: GraphViewType
+    viewType: GraphViewType,
+    displayDate: LocalDate = LocalDate.now()
 ) {
     val progressPercentage = if (goal > 0) (currentProgress / goal).coerceIn(0f, 1f) else 0f
     val animatedProgress by animateFloatAsState(
@@ -300,6 +310,24 @@ fun GoalProgressIndicator(
         animationSpec = tween(1000, easing = LinearEasing),
         label = "progress"
     )
+
+    val daysRemainingText = remember(viewType, displayDate) {
+        if (viewType == GraphViewType.WEEKLY) {
+            val today = LocalDate.now()
+            val weekFields = WeekFields.of(Locale.getDefault())
+            val startOfWeek = displayDate.with(weekFields.dayOfWeek(), 1L)
+            val endOfWeek = startOfWeek.plusDays(6)
+            if (!today.isBefore(startOfWeek) && !today.isAfter(endOfWeek)) {
+                val daysLeft = ChronoUnit.DAYS.between(today, endOfWeek).toInt()
+                if (daysLeft == 0) "Last day of this week"
+                else "$daysLeft day${if (daysLeft != 1) "s" else ""} remaining this week"
+            } else {
+                null
+            }
+        } else {
+            null
+        }
+    }
 
     Column {
         Row(
@@ -312,10 +340,24 @@ fun GoalProgressIndicator(
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.Medium
             )
+            val summaryText = if (viewType == GraphViewType.WEEKLY) {
+                "${currentProgress.format(1)}h / ${goal.format(0)}h this week"
+            } else {
+                "${currentProgress.format(1)}h / ${goal.format(0)}h"
+            }
             Text(
-                text = "${currentProgress.format(1)}h / ${goal.format(0)}h",
+                text = summaryText,
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.primary
+            )
+        }
+
+        if (daysRemainingText != null) {
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = daysRemainingText,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
 
@@ -351,13 +393,14 @@ fun EnhancedBarChart(
     data: List<GraphDataPoint>,
     animationPlayed: Boolean,
     studyGoal: Float,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    goalLabel: String = "Daily Goal"
 ) {
     if (data.isEmpty()) return
 
-    val maxVal = maxOf(data.maxOfOrNull { it.value } ?: 1f, studyGoal)
+    val maxVal = maxOf(data.maxOfOrNull { it.value } ?: 1f, studyGoal, 1f)
     var selectedBarIndex by remember { mutableIntStateOf(-1) }
-    
+
     val haptic = LocalHapticFeedback.current
 
     val successColor = Color(0xFF4CAF50)
@@ -369,6 +412,7 @@ fun EnhancedBarChart(
 
     val maxDataValue = data.maxOfOrNull { it.value } ?: 0f
     val minDataValue = data.minOfOrNull { it.value } ?: 0f
+    val isDenseChart = data.size > 14
 
     val barProperties = remember(data, animationPlayed, selectedBarIndex, studyGoal, maxVal) {
         data.mapIndexed { index, dataPoint ->
@@ -399,7 +443,7 @@ fun EnhancedBarChart(
 
     val gridColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.1f)
     val textMeasurer = rememberTextMeasurer()
-    val badgeTextStyle = TextStyle(color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+    val badgeTextStyle = TextStyle(color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.Bold)
 
     Column(modifier = modifier.fillMaxWidth()) {
         Box(
@@ -413,22 +457,16 @@ fun EnhancedBarChart(
                     .pointerInput(data) {
                         detectDragGestures(
                             onDragStart = { offset ->
-                                val chartWidth = size.width
-                                val totalBarsWidth = (chartWidth / data.size * 0.7f).coerceAtMost(40.dp.toPx()) * data.size
-                                val barSpacing = (chartWidth - totalBarsWidth) / data.size
-                                val totalStep = (chartWidth / data.size * 0.7f).coerceAtMost(40.dp.toPx()) + barSpacing
-                                val index = (offset.x / totalStep).toInt().coerceIn(0, data.size - 1)
+                                val slotWidth = size.width / data.size.toFloat()
+                                val index = (offset.x / slotWidth).toInt().coerceIn(0, data.size - 1)
                                 if (selectedBarIndex != index) {
                                     selectedBarIndex = index
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 }
                             },
                             onDrag = { change, _ ->
-                                val chartWidth = size.width
-                                val totalBarsWidth = (chartWidth / data.size * 0.7f).coerceAtMost(40.dp.toPx()) * data.size
-                                val barSpacing = (chartWidth - totalBarsWidth) / data.size
-                                val totalStep = (chartWidth / data.size * 0.7f).coerceAtMost(40.dp.toPx()) + barSpacing
-                                val index = (change.position.x / totalStep).toInt().coerceIn(0, data.size - 1)
+                                val slotWidth = size.width / data.size.toFloat()
+                                val index = (change.position.x / slotWidth).toInt().coerceIn(0, data.size - 1)
                                 if (selectedBarIndex != index) {
                                     selectedBarIndex = index
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -440,39 +478,46 @@ fun EnhancedBarChart(
                     }
             ) {
                 val chartWidth = size.width
-                val chartHeight = size.height - 60.dp.toPx()
+                val topReserve = 24.dp.toPx()
+                val chartHeight = (size.height - topReserve - 16.dp.toPx()).coerceAtLeast(1f)
                 val rawBarWidth = chartWidth / data.size * 0.7f
                 val maxBarWidth = 40.dp.toPx()
                 val barWidth = minOf(rawBarWidth, maxBarWidth)
                 val totalBarsWidth = barWidth * data.size
                 val barSpacing = (chartWidth - totalBarsWidth) / data.size
 
-                for (i in 1..5) {
-                    val yLine = chartHeight * (i / 5f)
+                for (i in 0..4) {
+                    val yLine = topReserve + chartHeight * (i / 4f)
                     drawLine(
-                        color = gridColor, start = Offset(0f, yLine),
-                        end = Offset(chartWidth, yLine), strokeWidth = 1.dp.toPx(),
+                        color = gridColor,
+                        start = Offset(0f, yLine),
+                        end = Offset(chartWidth, yLine),
+                        strokeWidth = 1.dp.toPx(),
                         pathEffect = PathEffect.dashPathEffect(floatArrayOf(5f, 5f))
                     )
                 }
 
                 if (studyGoal > 0) {
-                    val goalY = chartHeight - (studyGoal / maxVal * chartHeight)
-                    if (goalY in 0f..chartHeight) {
+                    val goalY = topReserve + chartHeight - (studyGoal / maxVal * chartHeight)
+                    if (goalY in topReserve..(topReserve + chartHeight)) {
                         drawLine(
                             color = Color.Red.copy(alpha = 0.6f),
-                            start = Offset(0f, goalY), end = Offset(chartWidth, goalY),
+                            start = Offset(0f, goalY),
+                            end = Offset(chartWidth, goalY),
                             strokeWidth = 2.dp.toPx(),
                             pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 5f))
                         )
                     }
                 }
 
+                var maxBadgeDrawn = false
+                var minBadgeDrawn = false
+
                 data.forEachIndexed { index, dataPoint ->
                     val properties = barProperties[index]
                     val barActualHeight = animatedHeightFactors[index] * chartHeight
                     val x = index * (barWidth + barSpacing) + barSpacing / 2
-                    val y = chartHeight - barActualHeight
+                    val y = topReserve + chartHeight - barActualHeight
 
                     drawRoundRect(
                         brush = Brush.verticalGradient(colors = listOf(properties.color, properties.color.copy(alpha = 0.6f))),
@@ -481,18 +526,37 @@ fun EnhancedBarChart(
                         cornerRadius = CornerRadius(4.dp.toPx())
                     )
 
-                    // Min/Max Badges
-                    if (animationPlayed) {
-                        if (dataPoint.value == maxDataValue && maxDataValue > 0) {
-                            val badgeY = y - 16.dp.toPx()
-                            drawRoundRect(color = Color(0xFFFF9800), topLeft = Offset(x, badgeY), size = Size(barWidth, 12.dp.toPx()), cornerRadius = CornerRadius(2.dp.toPx()))
-                            val textLayoutResult = textMeasurer.measure("MAX", badgeTextStyle)
-                            drawText(textMeasurer, "MAX", topLeft = Offset(x + (barWidth - textLayoutResult.size.width) / 2f, badgeY), style = badgeTextStyle)
-                        } else if (dataPoint.value == minDataValue && minDataValue >= 0 && dataPoint.value != maxDataValue) {
-                            val badgeY = y - 16.dp.toPx()
-                            drawRoundRect(color = Color(0xFF9E9E9E), topLeft = Offset(x, badgeY), size = Size(barWidth, 12.dp.toPx()), cornerRadius = CornerRadius(2.dp.toPx()))
-                            val textLayoutResult = textMeasurer.measure("MIN", badgeTextStyle)
-                            drawText(textMeasurer, "MIN", topLeft = Offset(x + (barWidth - textLayoutResult.size.width) / 2f, badgeY), style = badgeTextStyle)
+                    // Min/Max Badges (clamped and non-overlapping)
+                    if (animationPlayed && selectedBarIndex != index) {
+                        val isMax = !maxBadgeDrawn && maxDataValue > 0f && dataPoint.value == maxDataValue
+                        val isMin = !isDenseChart && !minBadgeDrawn && maxDataValue > 0f &&
+                            dataPoint.value == minDataValue && dataPoint.value != maxDataValue
+
+                        if (isMax || isMin) {
+                            maxBadgeDrawn = maxBadgeDrawn || isMax
+                            minBadgeDrawn = minBadgeDrawn || isMin
+                            val label = if (isMax) "MAX" else "MIN"
+                            val badgeColor = if (isMax) Color(0xFFFF9800) else Color(0xFF9E9E9E)
+                            val textLayoutResult = textMeasurer.measure(label, badgeTextStyle)
+                            val badgeWidth = maxOf(barWidth, textLayoutResult.size.width + 6.dp.toPx())
+                            val badgeHeight = textLayoutResult.size.height + 2.dp.toPx()
+                            val badgeX = (x + (barWidth - badgeWidth) / 2f)
+                                .coerceIn(0f, (chartWidth - badgeWidth).coerceAtLeast(0f))
+                            val badgeY = (y - badgeHeight - 4.dp.toPx())
+                                .coerceIn(0f, (topReserve + chartHeight - badgeHeight).coerceAtLeast(0f))
+                            drawRoundRect(
+                                color = badgeColor,
+                                topLeft = Offset(badgeX, badgeY),
+                                size = Size(badgeWidth, badgeHeight),
+                                cornerRadius = CornerRadius(3.dp.toPx())
+                            )
+                            drawText(
+                                textLayoutResult = textLayoutResult,
+                                topLeft = Offset(
+                                    badgeX + (badgeWidth - textLayoutResult.size.width) / 2f,
+                                    badgeY + (badgeHeight - textLayoutResult.size.height) / 2f
+                                )
+                            )
                         }
                     }
 
@@ -500,15 +564,32 @@ fun EnhancedBarChart(
                         drawRoundRect(
                             color = Color.White.copy(alpha = 0.9f),
                             topLeft = Offset(x - 1.dp.toPx(), y - 1.dp.toPx()),
-                            size = Size(barWidth + 2.dp.toPx(), barActualHeight + 2.dp.toPx()),
+                            size = Size(barWidth + 2.dp.toPx(), barActualHeight.coerceAtLeast(0f) + 2.dp.toPx()),
                             style = Stroke(width = 1.5.dp.toPx()),
                             cornerRadius = CornerRadius(5.dp.toPx())
                         )
-                        // Tooltip over bar
+                        // Tooltip over bar (clamped horizontally & vertically)
                         val tooltipText = "${dataPoint.value.format(1)}h"
-                        val ttLayout = textMeasurer.measure(tooltipText, selectedTextStyle)
-                        drawRoundRect(color = Color.DarkGray, topLeft = Offset(x + barWidth/2 - ttLayout.size.width/2 - 8.dp.toPx(), y - 30.dp.toPx()), size = Size(ttLayout.size.width + 16.dp.toPx(), ttLayout.size.height + 8.dp.toPx()), cornerRadius = CornerRadius(4.dp.toPx()))
-                        drawText(textMeasurer, tooltipText, topLeft = Offset(x + barWidth/2 - ttLayout.size.width/2, y - 26.dp.toPx()), style = selectedTextStyle.copy(color = Color.White))
+                        val ttStyle = selectedTextStyle.copy(color = Color.White)
+                        val ttLayout = textMeasurer.measure(tooltipText, ttStyle)
+                        val hPad = 8.dp.toPx()
+                        val vPad = 4.dp.toPx()
+                        val boxW = ttLayout.size.width + hPad * 2
+                        val boxH = ttLayout.size.height + vPad * 2
+                        val boxX = (x + barWidth / 2f - boxW / 2f)
+                            .coerceIn(0f, (chartWidth - boxW).coerceAtLeast(0f))
+                        val boxY = (y - boxH - 6.dp.toPx())
+                            .coerceIn(0f, (topReserve + chartHeight - boxH).coerceAtLeast(0f))
+                        drawRoundRect(
+                            color = Color.DarkGray.copy(alpha = 0.92f),
+                            topLeft = Offset(boxX, boxY),
+                            size = Size(boxW, boxH),
+                            cornerRadius = CornerRadius(4.dp.toPx())
+                        )
+                        drawText(
+                            textLayoutResult = ttLayout,
+                            topLeft = Offset(boxX + hPad, boxY + vPad)
+                        )
                     }
                 }
             }
@@ -527,14 +608,14 @@ fun EnhancedBarChart(
                 ) {
                     val isSelected = selectedBarIndex == index
                     Text(
-                        text = if (data.size > 14) {
+                        text = if (isDenseChart) {
                             if (index % 5 == 0 || index == data.size - 1) dataPoint.label else ""
                         } else {
                             dataPoint.label
                         },
                         style = defaultTextStyle,
                         color = if (isSelected) themeSecondaryColor else themeOnSurfaceVariantColor,
-                        textAlign = TextAlign.Center, 
+                        textAlign = TextAlign.Center,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -553,7 +634,7 @@ fun EnhancedBarChart(
             LegendItem(color = successColor, label = "Met Goal")
             LegendItem(color = failureColor, label = "Missed Goal")
             if (studyGoal > 0) {
-                LegendItem(color = Color.Red.copy(alpha = 0.6f), label = "Daily Goal (${studyGoal.format(1)}h)", isDashed = true)
+                LegendItem(color = Color.Red.copy(alpha = 0.6f), label = "$goalLabel (${studyGoal.format(1)}h)", isDashed = true)
             }
         }
     }
@@ -641,183 +722,283 @@ fun calculateGraphData(
 }
 
 @Composable
-fun EnhancedLineChart(data: List<GraphDataPoint>, animationPlayed: Boolean, studyGoal: Float = 0f, modifier: Modifier = Modifier) {
+fun EnhancedLineChart(
+    data: List<GraphDataPoint>,
+    animationPlayed: Boolean,
+    studyGoal: Float = 0f,
+    modifier: Modifier = Modifier
+) {
     if (data.isEmpty()) return
-    
-    val maxVal = (data.maxOfOrNull { it.value } ?: 1f).coerceAtLeast(1f)
+
+    val maxVal = maxOf(data.maxOfOrNull { it.value } ?: 1f, studyGoal, 1f)
     val maxDataValue = data.maxOfOrNull { it.value } ?: 0f
     val minDataValue = data.minOfOrNull { it.value } ?: 0f
-    
-    val animatedProgress by androidx.compose.animation.core.animateFloatAsState(
+    val isDenseChart = data.size > 14
+
+    val animatedProgress by animateFloatAsState(
         targetValue = if (animationPlayed) 1f else 0f,
-        animationSpec = androidx.compose.animation.core.tween(1500, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+        animationSpec = tween(1500, easing = androidx.compose.animation.core.FastOutSlowInEasing),
         label = "lineChartProgress"
     )
     val lineColor = MaterialTheme.colorScheme.primary
+    val onSurfaceVariantColor = MaterialTheme.colorScheme.onSurfaceVariant
     val successColor = Color(0xFF4CAF50)
     val failureColor = Color(0xFFF44336)
-    
+
     var scrubbedIndex by remember { mutableIntStateOf(-1) }
     val haptic = LocalHapticFeedback.current
     val textMeasurer = rememberTextMeasurer()
     val tooltipStyle = MaterialTheme.typography.labelMedium.copy(color = Color.White, fontWeight = FontWeight.Bold)
 
-    androidx.compose.foundation.Canvas(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(180.dp)
-            .padding(horizontal = 16.dp, vertical = 8.dp)
-            .pointerInput(data) {
-                detectDragGestures(
-                    onDragStart = { offset ->
-                        val stepX = size.width / (data.size - 1).coerceAtLeast(1)
-                        val index = (offset.x / stepX).apply { Math.round(this) }.toInt().coerceIn(0, data.size - 1)
-                        if (scrubbedIndex != index) {
-                            scrubbedIndex = index
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        }
-                    },
-                    onDrag = { change, _ ->
-                        val stepX = size.width / (data.size - 1).coerceAtLeast(1)
-                        val index = (change.position.x / stepX).apply { Math.round(this) }.toInt().coerceIn(0, data.size - 1)
-                        if (scrubbedIndex != index) {
-                            scrubbedIndex = index
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        }
-                    },
-                    onDragEnd = { scrubbedIndex = -1 },
-                    onDragCancel = { scrubbedIndex = -1 }
+    Column(modifier = modifier.fillMaxWidth()) {
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(180.dp)
+                .padding(horizontal = 16.dp, vertical = 8.dp)
+                .pointerInput(data) {
+                    detectDragGestures(
+                        onDragStart = { offset ->
+                            val stepX = size.width / (data.size - 1).coerceAtLeast(1).toFloat()
+                            val index = (offset.x / stepX).roundToInt().coerceIn(0, data.size - 1)
+                            if (scrubbedIndex != index) {
+                                scrubbedIndex = index
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
+                        },
+                        onDrag = { change, _ ->
+                            val stepX = size.width / (data.size - 1).coerceAtLeast(1).toFloat()
+                            val index = (change.position.x / stepX).roundToInt().coerceIn(0, data.size - 1)
+                            if (scrubbedIndex != index) {
+                                scrubbedIndex = index
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
+                        },
+                        onDragEnd = { scrubbedIndex = -1 },
+                        onDragCancel = { scrubbedIndex = -1 }
+                    )
+                }
+        ) {
+            val width = size.width
+            val topReserve = 22.dp.toPx()
+            val chartHeight = (size.height - topReserve - 8.dp.toPx()).coerceAtLeast(1f)
+            val baseY = topReserve + chartHeight
+            val stepX = if (data.size > 1) width / (data.size - 1).toFloat() else 0f
+
+            // Dashed goal reference line
+            if (studyGoal > 0f) {
+                val goalY = (baseY - (studyGoal / maxVal) * chartHeight).coerceIn(topReserve, baseY)
+                drawLine(
+                    color = failureColor.copy(alpha = 0.65f),
+                    start = Offset(0f, goalY),
+                    end = Offset(width, goalY),
+                    strokeWidth = 1.5.dp.toPx(),
+                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 6f))
                 )
             }
-    ) {
-        val width = size.width
-        val height = size.height - 20.dp.toPx()
-        val stepX = width / (data.size - 1).coerceAtLeast(1)
 
-        val path = androidx.compose.ui.graphics.Path()
-        val points = mutableListOf<Offset>()
+            val path = androidx.compose.ui.graphics.Path()
+            val points = mutableListOf<Offset>()
 
-        data.forEachIndexed { i, dp ->
-            val x = i * stepX
-            val y = height - ((dp.value / maxVal) * height * animatedProgress)
-            points.add(Offset(x, y))
-            
-            if (i == 0) {
-                path.moveTo(x, y)
-            } else {
-                val prevPt = points[i - 1]
-                val cp1x = prevPt.x + (x - prevPt.x) / 2f
-                val cp1y = prevPt.y
-                val cp2x = prevPt.x + (x - prevPt.x) / 2f
-                val cp2y = y
-                path.cubicTo(cp1x, cp1y, cp2x, cp2y, x, y)
+            data.forEachIndexed { i, dp ->
+                val x = if (data.size > 1) i * stepX else width / 2f
+                val y = baseY - ((dp.value / maxVal) * chartHeight * animatedProgress)
+                points.add(Offset(x, y))
+
+                if (i == 0) {
+                    path.moveTo(x, y)
+                } else {
+                    val prevPt = points[i - 1]
+                    val cp1x = prevPt.x + (x - prevPt.x) / 2f
+                    val cp1y = prevPt.y
+                    val cp2x = prevPt.x + (x - prevPt.x) / 2f
+                    val cp2y = y
+                    path.cubicTo(cp1x, cp1y, cp2x, cp2y, x, y)
+                }
+            }
+
+            if (data.size > 1) {
+                drawPath(
+                    path = path,
+                    color = lineColor,
+                    style = Stroke(width = 4.dp.toPx())
+                )
+
+                val fillPath = androidx.compose.ui.graphics.Path().apply {
+                    addPath(path)
+                    lineTo(width, baseY)
+                    lineTo(0f, baseY)
+                    close()
+                }
+                drawPath(
+                    path = fillPath,
+                    brush = Brush.verticalGradient(
+                        colors = listOf(lineColor.copy(alpha = 0.35f), Color.Transparent),
+                        startY = topReserve,
+                        endY = baseY
+                    )
+                )
+            }
+
+            var maxBadgeDrawn = false
+            var minBadgeDrawn = false
+
+            // Draw points with goal-based colors and min/max highlights
+            points.forEachIndexed { i, pt ->
+                val dp = data[i]
+                val pointColor = if (studyGoal > 0f) {
+                    if (dp.value >= studyGoal) successColor else failureColor
+                } else {
+                    lineColor
+                }
+
+                val isMax = maxDataValue > 0f && dp.value == maxDataValue
+                val isMin = maxDataValue > 0f && dp.value == minDataValue && dp.value != maxDataValue
+
+                if (isMax || isMin || scrubbedIndex == i) {
+                    val radius = if (scrubbedIndex == i) 6.dp.toPx() else 5.dp.toPx()
+                    drawCircle(color = pointColor, radius = radius, center = pt)
+                    drawCircle(color = Color.White, radius = radius / 2f, center = pt)
+                } else {
+                    drawCircle(color = pointColor, radius = 3.dp.toPx(), center = pt)
+                }
+
+                val drawMaxBadge = isMax && !maxBadgeDrawn
+                val drawMinBadge = isMin && !isDenseChart && !minBadgeDrawn
+                if ((drawMaxBadge || drawMinBadge) && scrubbedIndex != i) {
+                    maxBadgeDrawn = maxBadgeDrawn || drawMaxBadge
+                    minBadgeDrawn = minBadgeDrawn || drawMinBadge
+                    val badgeText = if (drawMaxBadge) "MAX" else "MIN"
+                    val badgeStyle = TextStyle(color = pointColor, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                    val ttLayout = textMeasurer.measure(badgeText, badgeStyle)
+                    val badgeX = (pt.x - ttLayout.size.width / 2f)
+                        .coerceIn(0f, (width - ttLayout.size.width).coerceAtLeast(0f))
+                    val badgeY = (pt.y - ttLayout.size.height - 6.dp.toPx())
+                        .coerceIn(0f, (baseY - ttLayout.size.height).coerceAtLeast(0f))
+                    drawText(
+                        textLayoutResult = ttLayout,
+                        topLeft = Offset(badgeX, badgeY)
+                    )
+                }
+            }
+
+            // Tooltip for scrubbing (clamped completely inside Canvas bounds)
+            if (scrubbedIndex in data.indices) {
+                val pt = points[scrubbedIndex]
+                val dp = data[scrubbedIndex]
+
+                drawLine(
+                    color = Color.Gray.copy(alpha = 0.5f),
+                    start = Offset(pt.x, topReserve),
+                    end = Offset(pt.x, baseY),
+                    strokeWidth = 1.dp.toPx(),
+                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 10f))
+                )
+
+                val tooltipText = "${dp.label}\n${dp.value.format(1)}h"
+                val ttLayout = textMeasurer.measure(tooltipText, tooltipStyle)
+                val hPad = 8.dp.toPx()
+                val vPad = 4.dp.toPx()
+                val boxW = ttLayout.size.width + hPad * 2
+                val boxH = ttLayout.size.height + vPad * 2
+                val boxX = (pt.x - boxW / 2f).coerceIn(0f, (width - boxW).coerceAtLeast(0f))
+                val boxY = (pt.y - boxH - 12.dp.toPx()).coerceIn(0f, (baseY - boxH).coerceAtLeast(0f))
+
+                drawRoundRect(
+                    color = Color.DarkGray.copy(alpha = 0.92f),
+                    topLeft = Offset(boxX, boxY),
+                    size = Size(boxW, boxH),
+                    cornerRadius = CornerRadius(6.dp.toPx())
+                )
+                drawText(
+                    textLayoutResult = ttLayout,
+                    topLeft = Offset(boxX + hPad, boxY + vPad)
+                )
             }
         }
 
-        drawPath(
-            path = path,
-            color = lineColor,
-            style = Stroke(width = 4.dp.toPx())
-        )
-        
-        val fillPath = androidx.compose.ui.graphics.Path().apply {
-            addPath(path)
-            lineTo(width, height)
-            lineTo(0f, height)
-            close()
-        }
-        drawPath(
-            path = fillPath,
-            brush = Brush.verticalGradient(
-                colors = listOf(lineColor.copy(alpha = 0.4f), Color.Transparent),
-                startY = 0f,
-                endY = height
-            )
-        )
-
-        // Draw points with goal-based colors and min/max highlights
-        points.forEachIndexed { i, pt ->
-            val dp = data[i]
-            val pointColor = if (studyGoal > 0) {
-                if (dp.value >= studyGoal) successColor else failureColor
-            } else {
-                lineColor
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            data.forEachIndexed { index, dp ->
+                val showLabel = if (isDenseChart) {
+                    index % 5 == 0 || index == data.lastIndex
+                } else {
+                    true
+                }
+                Text(
+                    text = if (showLabel) dp.label else "",
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (scrubbedIndex == index) lineColor else onSurfaceVariantColor,
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
-            
-            val isMin = dp.value == minDataValue && minDataValue >= 0f
-            val isMax = dp.value == maxDataValue && maxDataValue > 0f
-            
-            if (isMax || isMin || scrubbedIndex == i) {
-                val radius = if (scrubbedIndex == i) 6.dp.toPx() else 5.dp.toPx()
-                drawCircle(color = pointColor, radius = radius, center = pt)
-                drawCircle(color = Color.White, radius = radius / 2f, center = pt)
-            } else {
-                drawCircle(color = pointColor, radius = 3.dp.toPx(), center = pt)
-            }
-            
-            // Text Badges for Min/Max
-            if ((isMax || isMin) && scrubbedIndex != i) {
-                val badgeText = if (isMax) "MAX" else "MIN"
-                val ttLayout = textMeasurer.measure(badgeText, TextStyle(color = pointColor, fontSize = 9.sp, fontWeight = FontWeight.Bold))
-                drawText(textMeasurer, badgeText, topLeft = Offset(pt.x - ttLayout.size.width/2f, pt.y - 20.dp.toPx()), style = TextStyle(color = pointColor, fontSize = 9.sp, fontWeight = FontWeight.Bold))
-            }
-        }
-        
-        // Tooltip for scrubbing
-        if (scrubbedIndex in data.indices) {
-            val pt = points[scrubbedIndex]
-            val dp = data[scrubbedIndex]
-            
-            drawLine(color = Color.Gray.copy(alpha = 0.5f), start = Offset(pt.x, 0f), end = Offset(pt.x, height), strokeWidth = 1.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 10f)))
-            
-            val tooltipText = "${dp.label}\n${dp.value.format(1)}h"
-            val ttLayout = textMeasurer.measure(tooltipText, tooltipStyle)
-            val tooltipX = (pt.x - ttLayout.size.width / 2f).coerceIn(0f, width - ttLayout.size.width)
-            val tooltipY = (pt.y - 40.dp.toPx() - ttLayout.size.height).coerceAtLeast(0f)
-            
-            drawRoundRect(color = Color.DarkGray.copy(alpha=0.9f), topLeft = Offset(tooltipX - 8.dp.toPx(), tooltipY - 4.dp.toPx()), size = Size(ttLayout.size.width + 16.dp.toPx(), ttLayout.size.height + 8.dp.toPx()), cornerRadius = CornerRadius(6.dp.toPx()))
-            drawText(textMeasurer, tooltipText, topLeft = Offset(tooltipX, tooltipY), style = tooltipStyle)
         }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun EnhancedPieChart(values: List<Float>, colors: List<Color>, labels: List<String>, modifier: Modifier = Modifier) {
     val total = values.sum().coerceAtLeast(0.01f)
-    val animatedProgress by androidx.compose.animation.core.animateFloatAsState(
-        targetValue = 1f,
-        animationSpec = androidx.compose.animation.core.tween(1500, easing = androidx.compose.animation.core.FastOutSlowInEasing)
+    var started by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { started = true }
+    val animatedProgress by animateFloatAsState(
+        targetValue = if (started) 1f else 0f,
+        animationSpec = tween(1200, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+        label = "pieChartSweep"
     )
 
     Column(modifier = modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
         Box(modifier = Modifier.size(150.dp), contentAlignment = Alignment.Center) {
-            androidx.compose.foundation.Canvas(modifier = Modifier.fillMaxSize()) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
                 var startAngle = -90f
                 val sweepAngles = values.map { (it / total) * 360f }
-                
+
                 sweepAngles.forEachIndexed { i, sweep ->
                     val animatedSweep = sweep * animatedProgress
-                    drawArc(
-                        color = colors.getOrElse(i) { Color.Gray },
-                        startAngle = startAngle,
-                        sweepAngle = animatedSweep,
-                        useCenter = false,
-                        style = Stroke(width = 30.dp.toPx())
-                    )
-                    startAngle += animatedSweep
+                    if (animatedSweep > 0f) {
+                        drawArc(
+                            color = colors.getOrElse(i) { Color.Gray },
+                            startAngle = startAngle,
+                            sweepAngle = animatedSweep,
+                            useCenter = false,
+                            style = Stroke(width = 30.dp.toPx())
+                        )
+                        startAngle += animatedSweep
+                    }
                 }
             }
             Text("${total.format(1)}h", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
         }
-        
+
         Spacer(modifier = Modifier.height(16.dp))
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterHorizontally),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
             labels.forEachIndexed { i, label ->
-                if (values.getOrElse(i){0f} > 0f) {
+                val value = values.getOrElse(i) { 0f }
+                if (value > 0f) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(modifier = Modifier.size(12.dp).clip(androidx.compose.foundation.shape.CircleShape).background(colors.getOrElse(i) { Color.Gray }))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(label, style = MaterialTheme.typography.labelMedium)
+                        Box(
+                            modifier = Modifier
+                                .size(12.dp)
+                                .clip(androidx.compose.foundation.shape.CircleShape)
+                                .background(colors.getOrElse(i) { Color.Gray })
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "$label · ${value.format(1)}h",
+                            style = MaterialTheme.typography.labelMedium
+                        )
                     }
                 }
             }

@@ -1,5 +1,6 @@
 package com.example.presentmate.ui.components.common
 
+import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -14,12 +15,16 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.filter
+import kotlin.math.abs
 
 /**
  * A vertical drum-roller (scroll-wheel) picker that snaps to items.
@@ -39,25 +44,48 @@ fun DrumRollerPicker(
     itemHeight: Dp = 44.dp,
     visibleItems: Int = 3
 ) {
-    val scope = rememberCoroutineScope()
-    val listState = rememberLazyListState(initialFirstVisibleItemIndex = selectedIndex)
-    val halfVisible = visibleItems / 2
+    if (items.isEmpty()) return
 
-    // Scroll to selection when external selectedIndex changes
-    LaunchedEffect(selectedIndex) {
-        listState.animateScrollToItem(selectedIndex)
+    val safeSelectedIndex = selectedIndex.coerceIn(0, items.lastIndex)
+    val listState = rememberLazyListState(initialFirstVisibleItemIndex = safeSelectedIndex)
+    val flingBehavior = rememberSnapFlingBehavior(lazyListState = listState)
+    val halfVisible = visibleItems / 2
+    val density = LocalDensity.current
+    val itemHeightPx = with(density) { itemHeight.toPx() }
+
+    val latestSelectedIndex by rememberUpdatedState(safeSelectedIndex)
+    val latestOnItemSelected by rememberUpdatedState(onItemSelected)
+
+    val centreVisibleIndex by remember(itemHeightPx, items.size) {
+        derivedStateOf {
+            val offset = if (listState.firstVisibleItemScrollOffset > itemHeightPx / 2f) 1 else 0
+            (listState.firstVisibleItemIndex + offset).coerceIn(0, items.lastIndex)
+        }
     }
 
-    // Snap to nearest item when scroll settles
-    val isScrollInProgress = listState.isScrollInProgress
-    LaunchedEffect(isScrollInProgress) {
-        if (!isScrollInProgress) {
-            val centreIndex = listState.firstVisibleItemIndex +
-                    (if (listState.firstVisibleItemScrollOffset > 0) 1 else 0)
-            val clamped = centreIndex.coerceIn(0, items.lastIndex)
-            scope.launch { listState.animateScrollToItem(clamped) }
-            onItemSelected(clamped)
+    // Scroll to selection when external selectedIndex changes
+    LaunchedEffect(safeSelectedIndex, items.size) {
+        if (!listState.isScrollInProgress && centreVisibleIndex != safeSelectedIndex) {
+            listState.animateScrollToItem(safeSelectedIndex)
         }
+    }
+
+    // Notify parent once scroll settles without fighting external updates
+    LaunchedEffect(listState, itemHeightPx, items.size) {
+        snapshotFlow { listState.isScrollInProgress }
+            .distinctUntilChanged()
+            .filter { !it }
+            .drop(1)
+            .collect {
+                val offset = if (listState.firstVisibleItemScrollOffset > itemHeightPx / 2f) 1 else 0
+                val clamped = (listState.firstVisibleItemIndex + offset).coerceIn(0, items.lastIndex)
+                if (listState.firstVisibleItemScrollOffset != 0) {
+                    listState.animateScrollToItem(clamped)
+                }
+                if (clamped != latestSelectedIndex) {
+                    latestOnItemSelected(clamped)
+                }
+            }
     }
 
     val totalHeight = itemHeight * visibleItems
@@ -69,7 +97,6 @@ fun DrumRollerPicker(
             .drawWithContent {
                 drawContent()
                 // Fade top and bottom edges for the "drum roll" effect
-                (totalHeight / visibleItems * halfVisible).toPx()
                 drawRect(
                     brush = Brush.verticalGradient(
                         0f to Color.Transparent,
@@ -84,14 +111,13 @@ fun DrumRollerPicker(
     ) {
         LazyColumn(
             state = listState,
+            flingBehavior = flingBehavior,
             modifier = Modifier.fillMaxWidth(),
             contentPadding = PaddingValues(vertical = itemHeight * halfVisible),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             items(items.size, key = { it }) { index ->
-                val centreVisibleIndex = listState.firstVisibleItemIndex +
-                        if (listState.firstVisibleItemScrollOffset > 0) 1 else 0
-                val distance = (index - centreVisibleIndex).let { kotlin.math.abs(it) }
+                val distance = abs(index - centreVisibleIndex)
                 val scale = (1f - distance * 0.12f).coerceAtLeast(0.7f)
                 val alpha = (1f - distance * 0.3f).coerceAtLeast(0.2f)
 

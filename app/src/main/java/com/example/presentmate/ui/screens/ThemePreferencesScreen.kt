@@ -1,19 +1,17 @@
 package com.example.presentmate.ui.screens
 
-import android.content.Context
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bedtime
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.WbSunny
@@ -22,7 +20,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -88,19 +88,42 @@ fun ThemePreferencesScreen() {
                 mode = ThemePreferences.MODE_SYSTEM,
                 title = "System Default",
                 description = "Syncs with your device's light or dark mode setting",
-                icon = Icons.Default.Settings
+                icon = Icons.Default.Settings,
+                previewBrush = Brush.linearGradient(
+                    colors = listOf(Color(0xFFF8FAFC), Color(0xFF1E293B))
+                )
             ),
             ThemeOption(
                 mode = ThemePreferences.MODE_LIGHT,
                 title = "Light Mode",
                 description = "Clean, high-contrast look suitable for bright conditions",
-                icon = Icons.Default.WbSunny
+                icon = Icons.Default.WbSunny,
+                previewBrush = Brush.linearGradient(
+                    colors = listOf(Color(0xFFFFFFFF), Color(0xFFDBEAFE), Color(0xFF3B82F6))
+                )
             ),
             ThemeOption(
                 mode = ThemePreferences.MODE_DARK,
                 title = "Dark Mode",
                 description = "Battery-saving, easy-on-the-eyes dark visual style",
-                icon = Icons.Default.Bedtime
+                icon = Icons.Default.Bedtime,
+                previewBrush = Brush.linearGradient(
+                    colors = listOf(Color(0xFF0F172A), Color(0xFF1E293B), Color(0xFF60A5FA))
+                )
+            ),
+            ThemeOption(
+                mode = ThemePreferences.MODE_VIBRANT,
+                title = "Vibrant",
+                description = "Modern gradient backgrounds with electric indigo & cyan accents",
+                icon = Icons.Default.AutoAwesome,
+                previewBrush = Brush.linearGradient(
+                    colors = listOf(
+                        Color(0xFF0B0F2B),
+                        Color(0xFF8B7BFF),
+                        Color(0xFF22D3EE),
+                        Color(0xFFF472B6)
+                    )
+                )
             )
         )
 
@@ -122,7 +145,8 @@ data class ThemeOption(
     val mode: String,
     val title: String,
     val description: String,
-    val icon: androidx.compose.ui.graphics.vector.ImageVector
+    val icon: ImageVector,
+    val previewBrush: Brush? = null
 )
 
 @Composable
@@ -131,9 +155,10 @@ private fun ThemeModeCard(
     isSelected: Boolean,
     onClick: () -> Unit
 ) {
+    val isVibrantOption = option.mode == ThemePreferences.MODE_VIBRANT
     val containerColor by animateColorAsState(
         targetValue = if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f)
-                      else MaterialTheme.colorScheme.surfaceContainer,
+        else MaterialTheme.colorScheme.surfaceContainer,
         label = "container_color"
     )
 
@@ -144,7 +169,18 @@ private fun ThemeModeCard(
             .then(
                 if (isSelected) Modifier.border(
                     width = 1.5.dp,
-                    color = MaterialTheme.colorScheme.primary,
+                    brush = if (isVibrantOption) {
+                        Brush.linearGradient(
+                            colors = listOf(Color(0xFF8B7BFF), Color(0xFF22D3EE), Color(0xFFF472B6))
+                        )
+                    } else {
+                        Brush.linearGradient(
+                            colors = listOf(
+                                MaterialTheme.colorScheme.primary,
+                                MaterialTheme.colorScheme.primary
+                            )
+                        )
+                    },
                     shape = RoundedCornerShape(16.dp)
                 ) else Modifier
             ),
@@ -160,16 +196,34 @@ private fun ThemeModeCard(
                     .size(42.dp)
                     .clip(CircleShape)
                     .background(
-                        if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)
-                        else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f)
+                        when {
+                            isVibrantOption -> Brush.linearGradient(
+                                colors = listOf(Color(0xFF8B7BFF), Color(0xFF22D3EE))
+                            )
+                            isSelected -> Brush.linearGradient(
+                                colors = listOf(
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.15f),
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)
+                                )
+                            )
+                            else -> Brush.linearGradient(
+                                colors = listOf(
+                                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f),
+                                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f)
+                                )
+                            )
+                        }
                     ),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     option.icon,
                     contentDescription = null,
-                    tint = if (isSelected) MaterialTheme.colorScheme.primary
-                           else MaterialTheme.colorScheme.onSurfaceVariant,
+                    tint = when {
+                        isVibrantOption -> Color.White
+                        isSelected -> MaterialTheme.colorScheme.primary
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                    },
                     modifier = Modifier.size(22.dp)
                 )
             }
@@ -182,7 +236,7 @@ private fun ThemeModeCard(
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     color = if (isSelected) MaterialTheme.colorScheme.primary
-                           else MaterialTheme.colorScheme.onSurface
+                    else MaterialTheme.colorScheme.onSurface
                 )
                 Text(
                     option.description,
@@ -190,9 +244,25 @@ private fun ThemeModeCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     lineHeight = 16.sp
                 )
+                option.previewBrush?.let { swatchBrush ->
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(if (isVibrantOption) 0.72f else 0.45f)
+                            .height(if (isVibrantOption) 10.dp else 8.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(swatchBrush)
+                            .border(
+                                width = 0.5.dp,
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
+                                shape = RoundedCornerShape(50)
+                            )
+                    )
+                }
             }
 
             if (isSelected) {
+                Spacer(modifier = Modifier.width(8.dp))
                 Icon(
                     Icons.Default.Check,
                     contentDescription = "Selected",

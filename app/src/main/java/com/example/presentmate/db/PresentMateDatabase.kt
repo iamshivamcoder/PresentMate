@@ -46,6 +46,12 @@ interface AttendanceDao {
     @androidx.room.Query("SELECT * FROM deleted_records WHERE userId = :userId ORDER BY deletedAt DESC")
     fun getAllDeletedRecords(userId: String): Flow<List<DeletedRecord>>
 
+    @androidx.room.Query("SELECT * FROM deleted_records WHERE userId = :userId ORDER BY deletedAt DESC")
+    suspend fun getAllDeletedRecordsNonFlow(userId: String): List<DeletedRecord>
+
+    @androidx.room.Insert(onConflict = androidx.room.OnConflictStrategy.REPLACE)
+    suspend fun insertAllDeletedRecords(records: List<DeletedRecord>)
+
     @androidx.room.Query("DELETE FROM deleted_records WHERE id = :id AND userId = :userId")
     suspend fun permanentlyDeleteRecord(id: Int, userId: String)
 
@@ -59,7 +65,7 @@ interface AttendanceDao {
 // --- Unified Database --- //
 @Database(
     entities = [AttendanceRecord::class, DeletedRecord::class, SavedPlace::class, StudySessionLog::class, StepActivityLog::class, ActivityEvent::class, ChatSession::class, ChatMessageEntity::class, DeveloperIdea::class],
-    version = 10,
+    version = PresentMateDatabase.DATABASE_VERSION,
     exportSchema = false
 )
 abstract class PresentMateDatabase : RoomDatabase() {
@@ -72,6 +78,8 @@ abstract class PresentMateDatabase : RoomDatabase() {
     abstract fun developerIdeaDao(): DeveloperIdeaDao
 
     companion object {
+        const val DATABASE_VERSION = 10
+
         @Volatile
         private var INSTANCE: PresentMateDatabase? = null
         
@@ -238,6 +246,16 @@ abstract class PresentMateDatabase : RoomDatabase() {
             }
         }
 
+        val ALL_MIGRATIONS = arrayOf(
+            MIGRATION_3_4,
+            MIGRATION_4_5,
+            MIGRATION_5_6,
+            MIGRATION_6_7,
+            MIGRATION_7_8,
+            MIGRATION_8_9,
+            MIGRATION_9_10
+        )
+
         fun getDatabase(context: Context): PresentMateDatabase {
             return INSTANCE ?: synchronized(this) {
                 val instance = Room.databaseBuilder(
@@ -246,7 +264,7 @@ abstract class PresentMateDatabase : RoomDatabase() {
                     "presentmate_database"
                 )
                     .fallbackToDestructiveMigration(true)
-                    .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10)
+                    .addMigrations(*ALL_MIGRATIONS)
                     .build()
                 INSTANCE = instance
                 instance

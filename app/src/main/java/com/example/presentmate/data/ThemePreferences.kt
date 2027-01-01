@@ -10,6 +10,7 @@ object ThemePreferences {
     const val MODE_SYSTEM = "system"
     const val MODE_LIGHT = "light"
     const val MODE_DARK = "dark"
+    const val MODE_VIBRANT = "vibrant"
 
     var currentThemeState = mutableStateOf(MODE_SYSTEM)
         private set

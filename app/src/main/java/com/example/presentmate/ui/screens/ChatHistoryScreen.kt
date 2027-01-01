@@ -17,36 +17,91 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
 import com.example.presentmate.db.ChatSession
 import com.example.presentmate.db.PresentMateDatabase
+import com.example.presentmate.ui.theme.LocalIsVibrantTheme
+import com.example.presentmate.viewmodel.AIAssistantViewModel
 import com.google.firebase.auth.FirebaseAuth
 import kotlinx.coroutines.launch
-import java.text.SimpleDateFormat
-import java.util.*
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 
-private val historyDateFmt = SimpleDateFormat("dd MMM, h:mm a", Locale.getDefault())
+private val historyDateFormatter: DateTimeFormatter =
+    DateTimeFormatter.ofPattern("dd MMM, h:mm a", Locale.getDefault())
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ChatHistoryScreen(navController: NavController) {
+fun ChatHistoryScreen(
+    navController: NavController,
+    viewModel: AIAssistantViewModel = hiltViewModel()
+) {
     val context = LocalContext.current
     val db = remember { PresentMateDatabase.getDatabase(context) }
     val scope = rememberCoroutineScope()
-    val uid = FirebaseAuth.getInstance().currentUser?.uid ?: "unassigned"
+    val auth = remember { FirebaseAuth.getInstance() }
+    var uid by remember { mutableStateOf(auth.currentUser?.uid ?: "unassigned") }
 
-    val sessions by db.chatSessionDao().getAllSessions(uid)
-        .collectAsStateWithLifecycle(initialValue = emptyList())
+    DisposableEffect(auth) {
+        val listener = FirebaseAuth.AuthStateListener { firebaseAuth ->
+            uid = firebaseAuth.currentUser?.uid ?: "unassigned"
+        }
+        auth.addAuthStateListener(listener)
+        onDispose {
+            auth.removeAuthStateListener(listener)
+        }
+    }
+
+    val sessions by remember(uid) {
+        db.chatSessionDao().getAllSessions(uid)
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
 
     val snackbarHostState = remember { SnackbarHostState() }
+    var showClearAllConfirm by remember { mutableStateOf(false) }
+
+    val isVibrant = LocalIsVibrantTheme.current
+    val containerBg = if (isVibrant) Color.Transparent else MaterialTheme.colorScheme.background
+
+    if (showClearAllConfirm) {
+        AlertDialog(
+            onDismissRequest = { showClearAllConfirm = false },
+            title = { Text("Clear All Chats?", fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "All ${sessions.size} conversation${if (sessions.size != 1) "s" else ""} will be permanently deleted. This action cannot be undone."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showClearAllConfirm = false
+                    viewModel.clearAllSessions(uid)
+                    scope.launch {
+                        snackbarHostState.showSnackbar("All chats cleared")
+                    }
+                }) {
+                    Text("Clear All", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearAllConfirm = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
 
     Scaffold(
+        containerColor = containerBg,
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
@@ -58,21 +113,13 @@ fun ChatHistoryScreen(navController: NavController) {
                 },
                 actions = {
                     if (sessions.isNotEmpty()) {
-                        IconButton(onClick = {
-                            scope.launch {
-                                sessions.forEach { session ->
-                                    db.chatSessionDao().deleteMessagesForSession(session.id)
-                                    db.chatSessionDao().deleteSession(session.id)
-                                }
-                                snackbarHostState.showSnackbar("All chats cleared")
-                            }
-                        }) {
+                        IconButton(onClick = { showClearAllConfirm = true }) {
                             Icon(Icons.Default.Delete, contentDescription = "Clear all")
                         }
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background
+                    containerColor = containerBg
                 )
             )
         },
@@ -144,9 +191,8 @@ fun ChatHistoryScreen(navController: NavController) {
                             navController.navigate("aiAssistant?sessionId=${session.id}")
                         },
                         onDelete = {
+                            viewModel.deleteSession(session.id)
                             scope.launch {
-                                db.chatSessionDao().deleteMessagesForSession(session.id)
-                                db.chatSessionDao().deleteSession(session.id)
                                 snackbarHostState.showSnackbar("Chat deleted")
                             }
                         }
@@ -181,6 +227,12 @@ private fun SessionCard(
                 TextButton(onClick = { showDeleteConfirm = false }) { Text("Cancel") }
             }
         )
+    }
+
+    val formattedDate = remember(session.lastMessageAt) {
+        Instant.ofEpochMilli(session.lastMessageAt)
+            .atZone(ZoneId.systemDefault())
+            .format(historyDateFormatter)
     }
 
     Card(
@@ -233,7 +285,7 @@ private fun SessionCard(
                 )
                 Spacer(Modifier.height(3.dp))
                 Text(
-                    historyDateFmt.format(Date(session.lastMessageAt)),
+                    formattedDate,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

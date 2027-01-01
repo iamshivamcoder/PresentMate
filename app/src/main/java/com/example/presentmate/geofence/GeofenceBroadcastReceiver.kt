@@ -22,6 +22,8 @@ import com.google.android.gms.location.GeofencingRequest
 import com.google.android.gms.location.LocationServices
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import java.time.LocalDate
+import java.time.ZoneId
 
 /**
  * Maps geofence error codes to user-friendly messages
@@ -76,8 +78,10 @@ class GeofenceBroadcastReceiver : BroadcastReceiver() {
                         // Fix #5 — link the new session to the nearest upcoming calendar event
                         try {
                             val db = PresentMateDatabase.getDatabase(context)
-                            val todayStart = now - (now % 86_400_000L)
-                            val todayEnd   = todayStart + 86_400_000L
+                            val zone = ZoneId.systemDefault()
+                            val today = LocalDate.now(zone)
+                            val todayStart = today.atStartOfDay(zone).toInstant().toEpochMilli()
+                            val todayEnd   = today.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
                             val todayLogs  = db.studySessionLogDao()
                                 .getLogsForDay(todayStart, todayEnd, (com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.uid ?: "unassigned"))
                                 .first()

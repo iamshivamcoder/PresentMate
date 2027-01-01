@@ -30,4 +30,7 @@ interface ActivityEventDao {
     
     @Query("UPDATE activity_events SET isSynced = 1 WHERE id IN (:ids)")
     suspend fun markAsSynced(ids: List<String>)
+
+    @Query("SELECT * FROM activity_events WHERE userId = :userId ORDER BY timestamp DESC")
+    suspend fun getAllEventsNonFlow(userId: String): List<ActivityEvent>
 }

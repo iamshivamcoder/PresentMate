@@ -33,6 +33,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.presentmate.db.PresentMateDatabase
 import com.example.presentmate.db.StepActivityLog
+import com.example.presentmate.ui.components.common.ClockTimePickerDialog
 import com.example.presentmate.worker.StepSyncWorker
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
@@ -64,10 +65,50 @@ fun ActivityVerificationScreen() {
     // Default from/to from latest burst, or current time
     var startTimeMs by remember { mutableLongStateOf(latestLog?.detectedAt ?: System.currentTimeMillis()) }
     var endTimeMs   by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var showStartTimePicker by remember { mutableStateOf(false) }
+    var showEndTimePicker   by remember { mutableStateOf(false) }
     val startTimeStr by remember(startTimeMs) { mutableStateOf(timeFmt.format(Date(startTimeMs))) }
     val endTimeStr   by remember(endTimeMs)   { mutableStateOf(timeFmt.format(Date(endTimeMs))) }
 
     var isSyncing by remember { mutableStateOf(false) }
+
+    if (showStartTimePicker) {
+        val cal = Calendar.getInstance().apply { timeInMillis = startTimeMs }
+        ClockTimePickerDialog(
+            title = "Start Time",
+            initialHour = cal.get(Calendar.HOUR_OF_DAY),
+            initialMinute = cal.get(Calendar.MINUTE),
+            is24Hour = false,
+            onDismiss = { showStartTimePicker = false },
+            onConfirm = { h, m ->
+                cal.set(Calendar.HOUR_OF_DAY, h)
+                cal.set(Calendar.MINUTE, m)
+                cal.set(Calendar.SECOND, 0)
+                cal.set(Calendar.MILLISECOND, 0)
+                startTimeMs = cal.timeInMillis
+                showStartTimePicker = false
+            }
+        )
+    }
+
+    if (showEndTimePicker) {
+        val cal = Calendar.getInstance().apply { timeInMillis = endTimeMs }
+        ClockTimePickerDialog(
+            title = "End Time",
+            initialHour = cal.get(Calendar.HOUR_OF_DAY),
+            initialMinute = cal.get(Calendar.MINUTE),
+            is24Hour = false,
+            onDismiss = { showEndTimePicker = false },
+            onConfirm = { h, m ->
+                cal.set(Calendar.HOUR_OF_DAY, h)
+                cal.set(Calendar.MINUTE, m)
+                cal.set(Calendar.SECOND, 0)
+                cal.set(Calendar.MILLISECOND, 0)
+                endTimeMs = cal.timeInMillis
+                showEndTimePicker = false
+            }
+        )
+    }
 
     LazyColumn(
         modifier = Modifier
@@ -198,20 +239,10 @@ fun ActivityVerificationScreen() {
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 TimeSelectionField("From", startTimeStr, Modifier.weight(1f)) {
-                    val cal = Calendar.getInstance().apply { timeInMillis = startTimeMs }
-                    android.app.TimePickerDialog(context, { _, h, m ->
-                        cal.set(Calendar.HOUR_OF_DAY, h)
-                        cal.set(Calendar.MINUTE, m)
-                        startTimeMs = cal.timeInMillis
-                    }, cal.get(Calendar.HOUR_OF_DAY), cal.get(Calendar.MINUTE), false).show()
+                    showStartTimePicker = true
                 }
                 TimeSelectionField("To", endTimeStr, Modifier.weight(1f)) {
-                    val cal = Calendar.getInstance().apply { timeInMillis = endTimeMs }
-                    android.app.TimePickerDialog(context, { _, h, m ->
-                        cal.set(Calendar.HOUR_OF_DAY, h)
-                        cal.set(Calendar.MINUTE, m)
-                        endTimeMs = cal.timeInMillis
-                    }, cal.get(Calendar.HOUR_OF_DAY), cal.get(Calendar.MINUTE), false).show()
+                    showEndTimePicker = true
                 }
             }
         }
@@ -221,13 +252,22 @@ fun ActivityVerificationScreen() {
         // Fix #1 — Confirm saves verification; Skip just pops the snackbar/does nothing
         Button(
             onClick = {
+                if (useCustomTime && endTimeMs < startTimeMs) {
+                    android.widget.Toast.makeText(
+                        context,
+                        "End time cannot be before start time",
+                        android.widget.Toast.LENGTH_SHORT
+                    ).show()
+                    return@Button
+                }
                 if (latestLog != null) {
                     scope.launch {
                         // Mark the log as confirmed and save timing if custom time used
                         db.stepActivityLogDao().insert(
                             latestLog.copy(
-                                type      = if (isWalkingDetected) "STAIR_BURST" else "PERIODIC_SYNC",
-                                triggered = isWalkingDetected
+                                detectedAt = if (useCustomTime) startTimeMs else latestLog.detectedAt,
+                                type       = if (isWalkingDetected) "STAIR_BURST" else "PERIODIC_SYNC",
+                                triggered  = isWalkingDetected
                             )
                         )
                     }

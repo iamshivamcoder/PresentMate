@@ -5,32 +5,36 @@ import com.example.presentmate.db.AttendanceRecord
 import com.google.ai.client.generativeai.GenerativeModel
 import com.google.ai.client.generativeai.type.content
 import com.google.ai.client.generativeai.type.generationConfig
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
-import java.text.SimpleDateFormat
-import java.util.Locale
 
 /**
  * Service for interacting with Google's Gemini AI
  * Handles text chat and image processing for attendance data extraction
  */
-class GeminiService(apiKey: String) : AIService {
+class GeminiService(
+    apiKey: String,
+    temperature: Float = 0.7f,
+    maxTokens: Int = 2048
+) : AIService {
 
     private val model = GenerativeModel(
         modelName = "gemini-3.5-flash",
         apiKey = apiKey,
         systemInstruction = content { text(SYSTEM_PROMPT) },
-        generationConfig = generationConfig {
-            temperature = 0.7f
-            maxOutputTokens = 2048
+        generationConfig = run {
+            val targetTemp = temperature
+            val targetMaxTokens = maxTokens
+            generationConfig {
+                this.temperature = targetTemp
+                this.maxOutputTokens = targetMaxTokens
+            }
         }
     )
 
     private val chat = model.startChat()
-
-    private val dateFormat = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault())
-    private val timeFormat = SimpleDateFormat("HH:mm", Locale.getDefault())
 
     companion object {
         private const val SYSTEM_PROMPT = """
@@ -70,6 +74,8 @@ When processing attendance images:
                     message = responseText,
                     extractedRecords = attendanceRecords
                 )
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 lastErrorMsg = e.message ?: "Unknown error"
                 val isQuota = lastErrorMsg.contains("quota", ignoreCase = true) || lastErrorMsg.contains("429") || lastErrorMsg.contains("exhausted", ignoreCase = true)
@@ -120,6 +126,8 @@ If it's not an attendance sheet, describe what you see.
                     message = responseText,
                     extractedRecords = attendanceRecords
                 )
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 lastErrorMsg = e.message ?: "Unknown error"
                 val isQuota = lastErrorMsg.contains("quota", ignoreCase = true) || lastErrorMsg.contains("429") || lastErrorMsg.contains("exhausted", ignoreCase = true)
@@ -135,50 +143,6 @@ If it's not an attendance sheet, describe what you see.
         }
         
         AIResponse.Error("Failed to process image: $lastErrorMsg")
-    }
-
-    /**
-     * Parse attendance data from AI response
-     */
-    private fun parseAttendanceData(response: String): List<ParsedAttendance> {
-        val records = mutableListOf<ParsedAttendance>()
-
-        // Find content between [ATTENDANCE_DATA] tags
-        val pattern = """\[ATTENDANCE_DATA\](.*?)\[/ATTENDANCE_DATA\]""".toRegex(RegexOption.DOT_MATCHES_ALL)
-        val match = pattern.find(response) ?: return records
-
-        val dataSection = match.groupValues[1]
-        val linePattern = """DATE:\s*(\d{4}-\d{2}-\d{2}),\s*IN:\s*(\d{2}:\d{2}),\s*OUT:\s*(\d{2}:\d{2})""".toRegex()
-
-        linePattern.findAll(dataSection).forEach { lineMatch ->
-            try {
-                val dateStr = lineMatch.groupValues[1]
-                val timeInStr = lineMatch.groupValues[2]
-                val timeOutStr = lineMatch.groupValues[3]
-
-                val date = dateFormat.parse(dateStr)?.time ?: return@forEach
-                val timeIn = timeFormat.parse(timeInStr)?.let {
-                    // Combine date with time
-                    date + (it.time % (24 * 60 * 60 * 1000))
-                } ?: return@forEach
-                val timeOut = timeFormat.parse(timeOutStr)?.let {
-                    date + (it.time % (24 * 60 * 60 * 1000))
-                } ?: return@forEach
-
-                records.add(ParsedAttendance(
-                    dateStr = dateStr,
-                    timeInStr = timeInStr,
-                    timeOutStr = timeOutStr,
-                    date = date,
-                    timeIn = timeIn,
-                    timeOut = timeOut
-                ))
-            } catch (e: Exception) {
-                // Skip malformed entries
-            }
-        }
-
-        return records
     }
 
     /**

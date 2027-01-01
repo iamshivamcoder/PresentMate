@@ -68,7 +68,7 @@ fun PreferencesScreen(navController: NavHostController) {
         SettingsGroup("Theme Preferences") {
             PreferenceItem(
                 title = "App Theme",
-                description = "Choose between Light, Dark, or System Default theme",
+                description = "Choose between Light, Dark, Vibrant, or System Default",
                 icon = Icons.Default.Palette,
                 onClick = { navController.navigate("themePreferences") }
             )

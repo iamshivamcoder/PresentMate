@@ -1,6 +1,7 @@
 package com.example.presentmate.ai
 
 import android.graphics.Bitmap
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -9,11 +10,10 @@ import org.json.JSONObject
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
-import java.text.SimpleDateFormat
-import java.util.Locale
-
-private val dateFormat = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault())
-private val timeFormat = SimpleDateFormat("HH:mm", Locale.getDefault())
+import java.time.LocalDate
+import java.time.LocalTime
+import java.time.ZoneId
+import java.util.zip.GZIPInputStream
 
 private const val SYSTEM_PROMPT = """
 You are an AI assistant for PresentMate, an attendance tracking app. Help users:
@@ -28,6 +28,8 @@ DATE: YYYY-MM-DD, IN: HH:MM, OUT: HH:MM
 
 Always ask confirmation before suggesting database edits. Be concise and friendly.
 """
+
+private data class HttpCallResult(val response: AIResponse, val statusCode: Int? = null)
 
 // ─── OpenRouter ────────────────────────────────────────────────────────────────
 class OpenRouterService(private val apiKey: String, private val temperature: Float, private val maxTokens: Int) : AIService {
@@ -88,17 +90,19 @@ class GroqService(private val apiKey: String, private val temperature: Float, pr
 class CohereService(private val apiKey: String, private val temperature: Float, private val maxTokens: Int) : AIService {
     override suspend fun sendMessage(message: String): AIResponse = withContext(Dispatchers.IO) {
         withApiRetry {
+            var conn: HttpURLConnection? = null
             try {
                 val url = URL("https://api.cohere.com/v2/chat")
-                val conn = url.openConnection() as HttpURLConnection
-                conn.connectTimeout = 10_000
-                conn.readTimeout = 60_000
-                conn.requestMethod = "POST"
-                conn.setRequestProperty("Authorization", "Bearer $apiKey")
-                conn.setRequestProperty("Content-Type", "application/json")
-                conn.setRequestProperty("Connection", "Keep-Alive")
-                conn.setRequestProperty("Accept-Encoding", "gzip")
-                conn.doOutput = true
+                conn = (url.openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 10_000
+                    readTimeout = 60_000
+                    requestMethod = "POST"
+                    setRequestProperty("Authorization", "Bearer $apiKey")
+                    setRequestProperty("Content-Type", "application/json")
+                    setRequestProperty("Connection", "Keep-Alive")
+                    setRequestProperty("Accept-Encoding", "gzip")
+                    doOutput = true
+                }
 
                 val body = JSONObject().apply {
                     put("model", "command-r-08-2024")
@@ -118,35 +122,35 @@ class CohereService(private val apiKey: String, private val temperature: Float, 
 
                 OutputStreamWriter(conn.outputStream).use { it.write(body.toString()) }
 
-                if (conn.responseCode == 200) {
+                val code = conn.responseCode
+                if (code == 200) {
                     val stream = if ("gzip".equals(conn.contentEncoding, ignoreCase = true)) {
-                        java.util.zip.GZIPInputStream(conn.inputStream)
+                        GZIPInputStream(conn.inputStream)
                     } else conn.inputStream
-                    val response = stream.bufferedReader().readText()
+                    val response = stream.bufferedReader().use { it.readText() }
                     val json = JSONObject(response)
                     val content = json.getJSONObject("message")
                         .getJSONArray("content")
                         .getJSONObject(0)
                         .getString("text")
                     val records = parseAttendanceData(content)
-                    AIResponse.Success(message = content, extractedRecords = records)
+                    HttpCallResult(AIResponse.Success(message = content, extractedRecords = records), code)
                 } else {
-                    val stream = conn.errorStream ?: conn.inputStream
-                    val errorRaw = try {
-                        if ("gzip".equals(conn.contentEncoding, ignoreCase = true)) {
-                            java.util.zip.GZIPInputStream(stream).bufferedReader().readText()
-                        } else stream.bufferedReader().readText()
-                    } catch (e: Exception) { "" }
+                    val errorRaw = readErrorBody(conn)
                     val parsedError = extractErrorMessage(errorRaw)
-                    val displayMessage = when (conn.responseCode) {
+                    val displayMessage = when (code) {
                         429 -> "Rate limit exceeded. Please wait a moment before trying again.\n\nDetails: $parsedError"
                         401 -> "Invalid API key. Please check your key in Settings."
-                        else -> "Cohere API Error ${conn.responseCode}: $parsedError"
+                        else -> "Cohere API Error $code: $parsedError"
                     }
-                    AIResponse.Error(displayMessage)
+                    HttpCallResult(AIResponse.Error(displayMessage), code)
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                AIResponse.Error("Failed to reach Cohere: ${e.message}")
+                HttpCallResult(AIResponse.Error("Failed to reach Cohere: ${e.message}"))
+            } finally {
+                conn?.disconnect()
             }
         }
     }
@@ -165,18 +169,20 @@ private suspend fun callChatApi(
     temperature: Float,
     maxTokens: Int,
     extraHeaders: Map<String, String> = emptyMap()
-): AIResponse {
+): HttpCallResult {
+    var conn: HttpURLConnection? = null
     return try {
-        val conn = URL(url).openConnection() as HttpURLConnection
-        conn.connectTimeout = 10_000
-        conn.readTimeout = 60_000
-        conn.requestMethod = "POST"
-        conn.setRequestProperty("Authorization", "Bearer $apiKey")
-        conn.setRequestProperty("Content-Type", "application/json")
-        conn.setRequestProperty("Connection", "Keep-Alive")
-        conn.setRequestProperty("Accept-Encoding", "gzip")
-        extraHeaders.forEach { (k, v) -> conn.setRequestProperty(k, v) }
-        conn.doOutput = true
+        conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            connectTimeout = 10_000
+            readTimeout = 60_000
+            requestMethod = "POST"
+            setRequestProperty("Authorization", "Bearer $apiKey")
+            setRequestProperty("Content-Type", "application/json")
+            setRequestProperty("Connection", "Keep-Alive")
+            setRequestProperty("Accept-Encoding", "gzip")
+            extraHeaders.forEach { (k, v) -> setRequestProperty(k, v) }
+            doOutput = true
+        }
 
         val body = JSONObject().apply {
             put("model", model)
@@ -190,63 +196,76 @@ private suspend fun callChatApi(
 
         OutputStreamWriter(conn.outputStream).use { it.write(body.toString()) }
 
-        if (conn.responseCode == 200) {
+        val code = conn.responseCode
+        if (code == 200) {
             val stream = if ("gzip".equals(conn.contentEncoding, ignoreCase = true)) {
-                java.util.zip.GZIPInputStream(conn.inputStream)
+                GZIPInputStream(conn.inputStream)
             } else conn.inputStream
-            
-            val responseText = stream.bufferedReader().readText()
+
+            val responseText = stream.bufferedReader().use { it.readText() }
             val json = JSONObject(responseText)
             val content = json.getJSONArray("choices")
                 .getJSONObject(0)
                 .getJSONObject("message")
                 .getString("content")
             val records = parseAttendanceData(content)
-            AIResponse.Success(message = content, extractedRecords = records)
+            HttpCallResult(AIResponse.Success(message = content, extractedRecords = records), code)
         } else {
-            val stream = conn.errorStream ?: conn.inputStream
-            val errorRaw = try {
-                if ("gzip".equals(conn.contentEncoding, ignoreCase = true)) {
-                    java.util.zip.GZIPInputStream(stream).bufferedReader().readText()
-                } else stream.bufferedReader().readText()
-            } catch (e: Exception) { "" }
-            
+            val errorRaw = readErrorBody(conn)
             val parsedError = extractErrorMessage(errorRaw)
-            val displayMessage = when (conn.responseCode) {
+            val displayMessage = when (code) {
                 429 -> "Rate limit exceeded. Please wait a moment before trying again.\n\nDetails: $parsedError"
                 401 -> "Invalid API key. Please check your key in Settings."
-                else -> "API Error ${conn.responseCode}: $parsedError"
+                else -> "API Error $code: $parsedError"
             }
-            AIResponse.Error(displayMessage)
+            HttpCallResult(AIResponse.Error(displayMessage), code)
         }
+    } catch (e: CancellationException) {
+        throw e
     } catch (e: Exception) {
-        AIResponse.Error("Network error: ${e.message}")
+        HttpCallResult(AIResponse.Error("Network error: ${e.message}"))
+    } finally {
+        conn?.disconnect()
     }
 }
 
-private suspend fun withApiRetry(block: suspend () -> AIResponse): AIResponse {
+private fun readErrorBody(conn: HttpURLConnection): String {
+    val stream = conn.errorStream ?: return ""
+    return try {
+        val decoded = if ("gzip".equals(conn.contentEncoding, ignoreCase = true)) {
+            GZIPInputStream(stream)
+        } else stream
+        decoded.bufferedReader().use { it.readText() }
+    } catch (_: Exception) {
+        ""
+    }
+}
+
+private suspend fun withApiRetry(block: suspend () -> HttpCallResult): AIResponse {
     var currentDelay = 1000L
     var lastResponse: AIResponse = AIResponse.Error("Unknown fallback error")
 
     for (attempt in 1..3) {
-        val response = try {
+        val result = try {
             block()
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            AIResponse.Error("Network error: ${e.message}")
+            HttpCallResult(AIResponse.Error("Network error: ${e.message}"))
         }
-        lastResponse = response
+        lastResponse = result.response
 
-        if (response is AIResponse.Error) {
-            val isRateLimit = response.message.contains("Rate limit") || response.message.contains("429")
-            val isServerError = response.message.contains("Error 50") || response.message.contains("502") || response.message.contains("503")
-            
+        if (result.response is AIResponse.Error) {
+            val isRateLimit = result.statusCode == 429
+            val isServerError = result.statusCode != null && result.statusCode in 500..599
+
             if ((isRateLimit || isServerError) && attempt < 3) {
                 delay(currentDelay)
                 currentDelay *= 2
                 continue
             }
         }
-        return response
+        return result.response
     }
     return lastResponse
 }
@@ -259,9 +278,9 @@ private fun extractErrorMessage(errorRaw: String): String {
         val metadata = errorObj.optJSONObject("metadata")
         val rawMsg = metadata?.optString("raw")
         val errMsg = errorObj.optString("message")
-        
-        rawMsg?.takeIf { it.isNotBlank() } 
-            ?: errMsg.takeIf { it.isNotBlank() } 
+
+        rawMsg?.takeIf { it.isNotBlank() }
+            ?: errMsg.takeIf { it.isNotBlank() }
             ?: errorObj.toString().take(200)
     } catch (e: Exception) {
         errorRaw.take(200)
@@ -273,14 +292,25 @@ internal fun parseAttendanceData(response: String): List<ParsedAttendance> {
     val pattern = """\[ATTENDANCE_DATA\](.*?)\[/ATTENDANCE_DATA\]""".toRegex(RegexOption.DOT_MATCHES_ALL)
     val match = pattern.find(response) ?: return records
     val linePattern = """DATE:\s*(\d{4}-\d{2}-\d{2}),\s*IN:\s*(\d{2}:\d{2}),\s*OUT:\s*(\d{2}:\d{2})""".toRegex()
+    val zoneId = ZoneId.systemDefault()
     linePattern.findAll(match.groupValues[1]).forEach { m ->
         try {
-            val dateStr = m.groupValues[1]; val timeInStr = m.groupValues[2]; val timeOutStr = m.groupValues[3]
-            val date = dateFormat.parse(dateStr)?.time ?: return@forEach
-            val timeIn = timeFormat.parse(timeInStr)?.let { date + (it.time % 86400000) } ?: return@forEach
-            val timeOut = timeFormat.parse(timeOutStr)?.let { date + (it.time % 86400000) } ?: return@forEach
+            val dateStr = m.groupValues[1]
+            val timeInStr = m.groupValues[2]
+            val timeOutStr = m.groupValues[3]
+
+            val localDate = LocalDate.parse(dateStr)
+            val localTimeIn = LocalTime.parse(timeInStr)
+            val localTimeOut = LocalTime.parse(timeOutStr)
+
+            val date = localDate.atStartOfDay(zoneId).toInstant().toEpochMilli()
+            val timeIn = localDate.atTime(localTimeIn).atZone(zoneId).toInstant().toEpochMilli()
+            val timeOut = localDate.atTime(localTimeOut).atZone(zoneId).toInstant().toEpochMilli()
+
             records.add(ParsedAttendance(dateStr, timeInStr, timeOutStr, date, timeIn, timeOut))
-        } catch (_: Exception) {}
+        } catch (_: Exception) {
+            // Skip malformed entries
+        }
     }
     return records
 }

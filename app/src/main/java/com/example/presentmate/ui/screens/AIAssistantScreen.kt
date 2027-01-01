@@ -1,14 +1,16 @@
 package com.example.presentmate.ui.screens
 
+import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
 import android.net.Uri
 import android.os.Build
-import android.provider.MediaStore
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -20,15 +22,13 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -49,14 +49,18 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Analytics
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.AutoStories
 import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Image
-import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material3.AlertDialog
@@ -64,65 +68,109 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
+import com.example.presentmate.ai.AIPlatform
 import com.example.presentmate.ai.AIPreferences
+import com.example.presentmate.ui.components.MarkdownText
+import com.example.presentmate.ui.theme.LocalIsVibrantTheme
 import com.example.presentmate.viewmodel.AIAssistantViewModel
 import com.example.presentmate.viewmodel.ChatMessage
 import com.example.presentmate.viewmodel.ConfirmationState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AIAssistantScreen(viewModel: AIAssistantViewModel = hiltViewModel(), navController: NavController? = null) {
     val context = LocalContext.current
-    val platform = remember { AIPreferences.getPlatform(context) }
-
-
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val activePlatform = uiState.activePlatform
     var inputText by remember { mutableStateOf("") }
     var selectedImageUri by remember { mutableStateOf<Uri?>(null) }
+    var modelMenuExpanded by remember { mutableStateOf(false) }
+    var pendingPlatformSwitch by remember { mutableStateOf<AIPlatform?>(null) }
+    var hasKeyMap by remember {
+        mutableStateOf(AIPlatform.entries.associateWith { AIPreferences.hasKeyFor(context, it) })
+    }
     val listState = rememberLazyListState()
+    val isVibrant = LocalIsVibrantTheme.current
+    val containerBg = if (isVibrant) Color.Transparent else MaterialTheme.colorScheme.background
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.refreshAiServiceState()
+                hasKeyMap = AIPlatform.entries.associateWith { AIPreferences.hasKeyFor(context, it) }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
 
     val imagePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri: Uri? ->
+        if (uri != null) {
+            try {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            } catch (_: SecurityException) {
+                // Not all photo picker providers grant persistable permissions
+            }
+        }
         selectedImageUri = uri
-    }
-
-    LaunchedEffect(Unit) {
-        viewModel.refreshAiServiceState()
     }
 
     LaunchedEffect(uiState.messages.size) {
@@ -131,7 +179,40 @@ fun AIAssistantScreen(viewModel: AIAssistantViewModel = hiltViewModel(), navCont
         }
     }
 
-    // Confirmation dialogs
+    // Platform switch confirmation dialog
+    pendingPlatformSwitch?.let { targetPlatform ->
+        val targetHasKey = hasKeyMap[targetPlatform] == true
+        val message = buildString {
+            append("Switch from ${activePlatform.displayName} to ${targetPlatform.displayName}?")
+            if (!targetHasKey) {
+                append("\n\nNo API key is configured for ${targetPlatform.displayName}. You'll need to add one in AI Settings before sending messages.")
+            }
+            if (selectedImageUri != null && !targetPlatform.supportsImages) {
+                append("\n\nYou currently have an image attached, and ${targetPlatform.displayName} is Text only. Switching will remove the attached image.")
+            } else if (activePlatform.supportsImages && !targetPlatform.supportsImages) {
+                append("\n\nNote: ${targetPlatform.displayName} is Text only and does not support image analysis.")
+            }
+            if (uiState.messages.any { it.isFromUser }) {
+                append("\n\nYour current chat history will remain, and future messages will use ${targetPlatform.displayName}.")
+            }
+        }
+        ConfirmationDialog(
+            title = "Switch AI Model?",
+            message = message,
+            confirmText = "Switch",
+            onConfirm = {
+                if (!targetPlatform.supportsImages) {
+                    selectedImageUri = null
+                }
+                viewModel.switchPlatform(targetPlatform)
+                hasKeyMap = AIPlatform.entries.associateWith { AIPreferences.hasKeyFor(context, it) }
+                pendingPlatformSwitch = null
+            },
+            onDismiss = { pendingPlatformSwitch = null }
+        )
+    }
+
+    // Confirmation dialogs for extracted attendance records
     when (val state = uiState.confirmationState) {
         is ConfirmationState.FirstConfirmation -> {
             ConfirmationDialog(
@@ -154,19 +235,104 @@ fun AIAssistantScreen(viewModel: AIAssistantViewModel = hiltViewModel(), navCont
         ConfirmationState.None -> { /* no dialog */ }
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .navigationBarsPadding()
-                .imePadding()
-        ) {
+    Scaffold(
+        modifier = Modifier.fillMaxSize(),
+        containerColor = containerBg,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        topBar = {
             TopAppBar(
-                title = { Text("AI Assistant") },
+                title = {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "AI Assistant",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Box {
+                            ModelSwitcherChip(
+                                platform = activePlatform,
+                                hasKey = hasKeyMap[activePlatform] == true,
+                                onClick = {
+                                    hasKeyMap = AIPlatform.entries.associateWith {
+                                        AIPreferences.hasKeyFor(context, it)
+                                    }
+                                    modelMenuExpanded = true
+                                }
+                            )
+                            DropdownMenu(
+                                expanded = modelMenuExpanded,
+                                onDismissRequest = { modelMenuExpanded = false }
+                            ) {
+                                AIPlatform.entries.forEach { platform ->
+                                    val isActive = platform == activePlatform
+                                    val platformHasKey = hasKeyMap[platform] == true
+                                    DropdownMenuItem(
+                                        text = {
+                                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                ) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(8.dp)
+                                                            .clip(CircleShape)
+                                                            .background(
+                                                                if (platformHasKey) Color(0xFF4CAF50)
+                                                                else MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)
+                                                            )
+                                                    )
+                                                    Text(
+                                                        text = platform.displayName,
+                                                        style = MaterialTheme.typography.bodyMedium,
+                                                        fontWeight = if (isActive) FontWeight.Bold else FontWeight.Normal
+                                                    )
+                                                }
+                                                Surface(
+                                                    shape = RoundedCornerShape(4.dp),
+                                                    color = if (platform.supportsImages) {
+                                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                                                    } else {
+                                                        MaterialTheme.colorScheme.outline.copy(alpha = 0.12f)
+                                                    }
+                                                ) {
+                                                    Text(
+                                                        text = if (platform.supportsImages) "Text + Images" else "Text only",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = if (platform.supportsImages) {
+                                                            MaterialTheme.colorScheme.primary
+                                                        } else {
+                                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                                        },
+                                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                                    )
+                                                }
+                                            }
+                                        },
+                                        trailingIcon = {
+                                            if (isActive) {
+                                                Icon(
+                                                    Icons.Default.Check,
+                                                    contentDescription = "Active",
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                        },
+                                        onClick = {
+                                            modelMenuExpanded = false
+                                            if (!isActive) {
+                                                pendingPlatformSwitch = platform
+                                            }
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                },
                 navigationIcon = {
                     IconButton(onClick = { navController?.popBackStack() }) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
@@ -187,21 +353,37 @@ fun AIAssistantScreen(viewModel: AIAssistantViewModel = hiltViewModel(), navCont
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background
+                    containerColor = containerBg
                 )
             )
-
+        }
+    ) { scaffoldPadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(scaffoldPadding)
+                .navigationBarsPadding()
+                .imePadding()
+        ) {
             // ── API key missing banner (compact) ──────────────────────────────────
             if (uiState.apiKeyMissing) {
-                ApiKeyBanner(platformName = platform.displayName) {
+                ApiKeyBanner(platformName = activePlatform.displayName) {
                     navController?.navigate("aiPreferences")
                 }
+            }
+
+            // ── Error banner (dismissible) ────────────────────────────────────────
+            uiState.error?.let { errMessage ->
+                ErrorBanner(
+                    message = errMessage,
+                    onDismiss = { viewModel.clearError() }
+                )
             }
 
             // ── Message list ──────────────────────────────────────────────────────
             Box(modifier = Modifier.weight(1f)) {
                 if (uiState.messages.isEmpty() && !uiState.apiKeyMissing) {
-                    EmptyState(platformName = platform.displayName)
+                    EmptyState(platformName = activePlatform.displayName)
                 }
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
@@ -212,9 +394,18 @@ fun AIAssistantScreen(viewModel: AIAssistantViewModel = hiltViewModel(), navCont
                     itemsIndexed(uiState.messages, key = { _, message -> message.id }) { index, message ->
                         if (index == 0 && !message.isFromUser && message.content.startsWith("👋")) {
                             WelcomeHeroCard(
-                                platformName = platform.displayName,
+                                platformName = activePlatform.displayName,
+                                supportsImages = activePlatform.supportsImages,
                                 onSuggestionClick = { suggestion ->
-                                    inputText = suggestion
+                                    if (suggestion.requiresImages && !activePlatform.supportsImages) {
+                                        Toast.makeText(
+                                            context,
+                                            "${activePlatform.displayName} is Text only. Switch to Gemini to analyze images.",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    } else {
+                                        inputText = suggestion.prompt
+                                    }
                                 }
                             )
                         } else {
@@ -226,15 +417,16 @@ fun AIAssistantScreen(viewModel: AIAssistantViewModel = hiltViewModel(), navCont
 
             // ── Image preview strip ───────────────────────────────────────────────
             selectedImageUri?.let { uri ->
-                val previewBitmap = remember(uri) {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                        ImageDecoder.decodeBitmap(ImageDecoder.createSource(context.contentResolver, uri))
-                    } else {
-                        @Suppress("DEPRECATION")
-                        MediaStore.Images.Media.getBitmap(context.contentResolver, uri)
+                val previewState by produceState<Pair<Boolean, Bitmap?>>(initialValue = true to null, uri) {
+                    value = false to withContext(Dispatchers.IO) {
+                        decodeSampledBitmap(context, uri, maxDimPx = 512)
                     }
                 }
-                ImagePreviewStrip(bitmap = previewBitmap, onRemove = { selectedImageUri = null })
+                ImagePreviewStrip(
+                    isLoading = previewState.first,
+                    bitmap = previewState.second,
+                    onRemove = { selectedImageUri = null }
+                )
             }
 
             // ── Input bar ─────────────────────────────────────────────────────────
@@ -242,7 +434,8 @@ fun AIAssistantScreen(viewModel: AIAssistantViewModel = hiltViewModel(), navCont
                 text = inputText,
                 onTextChange = { inputText = it },
                 enabled = !uiState.apiKeyMissing,
-                supportsImage = platform.supportsImages,
+                isLoading = uiState.isLoading,
+                supportsImage = activePlatform.supportsImages,
                 hasImage = selectedImageUri != null,
                 onAttachImage = {
                     imagePickerLauncher.launch(
@@ -250,21 +443,14 @@ fun AIAssistantScreen(viewModel: AIAssistantViewModel = hiltViewModel(), navCont
                     )
                 },
                 onSend = {
-                    if (!uiState.apiKeyMissing && (inputText.isNotBlank() || selectedImageUri != null)) {
+                    if (!uiState.apiKeyMissing && !uiState.isLoading && (inputText.isNotBlank() || selectedImageUri != null)) {
                         val uri = selectedImageUri
                         if (uri != null) {
                             viewModel.sendMessageWithImage(
                                 text = inputText,
                                 imageUri = uri,
                                 resolveBitmap = { u ->
-                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                                        ImageDecoder.decodeBitmap(
-                                            ImageDecoder.createSource(context.contentResolver, u)
-                                        )
-                                    } else {
-                                        @Suppress("DEPRECATION")
-                                        MediaStore.Images.Media.getBitmap(context.contentResolver, u)
-                                    }
+                                    decodeSampledBitmap(context, u, maxDimPx = 1024)
                                 }
                             )
                             selectedImageUri = null
@@ -279,19 +465,104 @@ fun AIAssistantScreen(viewModel: AIAssistantViewModel = hiltViewModel(), navCont
     }
 }
 
+@Composable
+private fun ModelSwitcherChip(
+    platform: AIPlatform,
+    hasKey: Boolean,
+    onClick: () -> Unit
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(50),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f))
+    ) {
+        Row(
+            modifier = Modifier.padding(start = 8.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(
+                        if (hasKey) Color(0xFF4CAF50)
+                        else MaterialTheme.colorScheme.error.copy(alpha = 0.8f)
+                    )
+            )
+            Text(
+                text = platform.displayName,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Icon(
+                imageVector = Icons.Default.ArrowDropDown,
+                contentDescription = "Switch AI model",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(16.dp)
+            )
+        }
+    }
+}
+
+private fun decodeSampledBitmap(context: Context, uri: Uri, maxDimPx: Int): Bitmap? {
+    return try {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val source = ImageDecoder.createSource(context.contentResolver, uri)
+            ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                val width = info.size.width
+                val height = info.size.height
+                val maxSide = maxOf(width, height)
+                if (maxSide > maxDimPx) {
+                    val scale = maxDimPx.toFloat() / maxSide
+                    decoder.setTargetSize(
+                        (width * scale).toInt().coerceAtLeast(1),
+                        (height * scale).toInt().coerceAtLeast(1)
+                    )
+                }
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+            }
+        } else {
+            val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            context.contentResolver.openInputStream(uri)?.use { stream ->
+                BitmapFactory.decodeStream(stream, null, boundsOpts)
+            }
+            var sampleSize = 1
+            val maxSide = maxOf(boundsOpts.outWidth, boundsOpts.outHeight)
+            while (maxSide / (sampleSize * 2) >= maxDimPx && sampleSize < 64) {
+                sampleSize *= 2
+            }
+            val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+            context.contentResolver.openInputStream(uri)?.use { stream ->
+                BitmapFactory.decodeStream(stream, null, decodeOpts)
+            }
+        }
+    } catch (_: Exception) {
+        null
+    } catch (_: OutOfMemoryError) {
+        null
+    }
+}
+
 // ── Welcome Hero Card with suggestions ───────────────────────────────────────
 
 data class SuggestionItem(
     val title: String,
     val desc: String,
     val prompt: String,
-    val icon: androidx.compose.ui.graphics.vector.ImageVector
+    val icon: androidx.compose.ui.graphics.vector.ImageVector,
+    val requiresImages: Boolean = false
 )
 
 @Composable
 private fun WelcomeHeroCard(
     platformName: String,
-    onSuggestionClick: (String) -> Unit
+    supportsImages: Boolean,
+    onSuggestionClick: (SuggestionItem) -> Unit
 ) {
     Column(
         modifier = Modifier
@@ -400,9 +671,10 @@ private fun WelcomeHeroCard(
         val suggestions = listOf(
             SuggestionItem(
                 title = "Analyze Class Log",
-                desc = "Extract data from a sheet",
+                desc = if (supportsImages) "Extract data from a sheet" else "Requires image model",
                 prompt = "Please analyze this attendance sheet",
-                icon = Icons.Default.Image
+                icon = Icons.Default.Image,
+                requiresImages = true
             ),
             SuggestionItem(
                 title = "Sync Google Calendar",
@@ -436,7 +708,7 @@ private fun WelcomeHeroCard(
                     pair.forEach { suggestion ->
                         SuggestionCard(
                             item = suggestion,
-                            onClick = { onSuggestionClick(suggestion.prompt) },
+                            onClick = { onSuggestionClick(suggestion) },
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -490,13 +762,15 @@ private fun SuggestionCard(
                     text = item.title,
                     style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
                     color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     text = item.desc,
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
@@ -510,12 +784,13 @@ private fun ChatInputBar(
     text: String,
     onTextChange: (String) -> Unit,
     enabled: Boolean,
+    isLoading: Boolean,
     supportsImage: Boolean,
     hasImage: Boolean,
     onAttachImage: () -> Unit,
     onSend: () -> Unit
 ) {
-    val canSend = (text.isNotBlank() || hasImage) && enabled
+    val canSend = (text.isNotBlank() || hasImage) && enabled && !isLoading
     Surface(
         modifier = Modifier
             .fillMaxWidth()
@@ -552,7 +827,7 @@ private fun ChatInputBar(
             if (supportsImage) {
                 IconButton(
                     onClick = onAttachImage,
-                    enabled = enabled,
+                    enabled = enabled && !isLoading,
                     modifier = Modifier
                         .size(40.dp)
                         .clip(CircleShape)
@@ -565,7 +840,7 @@ private fun ChatInputBar(
                         Icons.Default.Image,
                         contentDescription = "Attach image",
                         tint = if (hasImage) MaterialTheme.colorScheme.onPrimaryContainer
-                               else if (enabled) MaterialTheme.colorScheme.primary
+                               else if (enabled && !isLoading) MaterialTheme.colorScheme.primary
                                else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f),
                         modifier = Modifier.size(20.dp)
                     )
@@ -601,7 +876,7 @@ private fun ChatInputBar(
                     cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                     maxLines = 5,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                    keyboardActions = KeyboardActions(onSend = { onSend() })
+                    keyboardActions = KeyboardActions(onSend = { if (canSend) onSend() })
                 )
             }
 
@@ -646,6 +921,15 @@ private fun ChatInputBar(
 @Composable
 private fun ChatMessageBubble(message: ChatMessage) {
     val isUser = message.isFromUser
+    val clipboardManager = LocalClipboardManager.current
+    var copiedMessage by remember(message.id) { mutableStateOf(false) }
+
+    LaunchedEffect(copiedMessage) {
+        if (copiedMessage) {
+            delay(2000L)
+            copiedMessage = false
+        }
+    }
 
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -680,7 +964,13 @@ private fun ChatMessageBubble(message: ChatMessage) {
 
         // Bubble
         Column(
-            modifier = Modifier.widthIn(max = 290.dp),
+            modifier = if (isUser) {
+                Modifier.widthIn(max = 290.dp)
+            } else {
+                Modifier
+                    .weight(1f, fill = false)
+                    .widthIn(max = 360.dp)
+            },
             horizontalAlignment = if (isUser) Alignment.End else Alignment.Start
         ) {
             if (message.imageUri != null || message.content.isNotBlank()) {
@@ -718,24 +1008,50 @@ private fun ChatMessageBubble(message: ChatMessage) {
                         Column {
                             message.imageUri?.let { uri ->
                                 val ctx = LocalContext.current
-                                val bitmap = remember(uri) {
-                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                                        ImageDecoder.decodeBitmap(ImageDecoder.createSource(ctx.contentResolver, uri))
-                                    } else {
-                                        @Suppress("DEPRECATION")
-                                        MediaStore.Images.Media.getBitmap(ctx.contentResolver, uri)
+                                val bitmap by produceState<Bitmap?>(initialValue = null, uri) {
+                                    value = withContext(Dispatchers.IO) {
+                                        decodeSampledBitmap(ctx, uri, maxDimPx = 512)
                                     }
                                 }
-                                Image(
-                                    bitmap = bitmap.asImageBitmap(),
-                                    contentDescription = "Attached image",
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(140.dp)
-                                        .clip(RoundedCornerShape(10.dp)),
-                                    contentScale = ContentScale.Crop
-                                )
-                                Spacer(Modifier.height(6.dp))
+                                if (bitmap != null) {
+                                    Image(
+                                        bitmap = bitmap!!.asImageBitmap(),
+                                        contentDescription = "Attached image",
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(140.dp)
+                                            .clip(RoundedCornerShape(10.dp)),
+                                        contentScale = ContentScale.Crop
+                                    )
+                                    Spacer(Modifier.height(6.dp))
+                                } else {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(80.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.14f)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Icon(
+                                                Icons.Default.Image,
+                                                contentDescription = "Image unavailable",
+                                                tint = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.8f),
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Text(
+                                                text = "Attached image",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.9f)
+                                            )
+                                        }
+                                    }
+                                    Spacer(Modifier.height(6.dp))
+                                }
                             }
                             if (message.content.isNotBlank()) {
                                 Text(
@@ -747,7 +1063,10 @@ private fun ChatMessageBubble(message: ChatMessage) {
                         }
                     }
                 } else {
-                    // AI bubble
+                    // AI bubble — left accent bar drawn via drawBehind to avoid IntrinsicSize.Min
+                    // crashes when Markdown code blocks or tables use horizontalScroll.
+                    val primaryAccent = MaterialTheme.colorScheme.primary
+                    val secondaryAccent = MaterialTheme.colorScheme.secondary
                     Surface(
                         shape = bubbleShape,
                         color = MaterialTheme.colorScheme.surfaceVariant,
@@ -758,31 +1077,56 @@ private fun ChatMessageBubble(message: ChatMessage) {
                         tonalElevation = 0.dp,
                         modifier = Modifier.shadow(elevation = 1.dp, shape = bubbleShape)
                     ) {
-                        Row(modifier = Modifier.height(IntrinsicSize.Min)) {
-                            // Left indicator line
-                            Box(
-                                modifier = Modifier
-                                    .width(4.dp)
-                                    .fillMaxHeight()
-                                    .background(
+                        Column(
+                            modifier = Modifier
+                                .drawBehind {
+                                    drawRect(
                                         brush = Brush.verticalGradient(
-                                            colors = listOf(
-                                                MaterialTheme.colorScheme.primary,
-                                                MaterialTheme.colorScheme.secondary
-                                            )
+                                            colors = listOf(primaryAccent, secondaryAccent)
+                                        ),
+                                        size = Size(4.dp.toPx(), size.height)
+                                    )
+                                }
+                                .padding(start = 16.dp, end = 12.dp, top = 10.dp, bottom = 8.dp)
+                        ) {
+                            if (message.isLoading) {
+                                TypingIndicator()
+                            } else if (message.content.isNotBlank()) {
+                                MarkdownText(
+                                    content = message.content,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    linkColor = MaterialTheme.colorScheme.primary
+                                )
+                                Spacer(Modifier.height(4.dp))
+                                Row(
+                                    modifier = Modifier.align(Alignment.End),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .clickable {
+                                                clipboardManager.setText(AnnotatedString(message.content))
+                                                copiedMessage = true
+                                            }
+                                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = if (copiedMessage) Icons.Default.Check else Icons.Default.ContentCopy,
+                                            contentDescription = if (copiedMessage) "Copied" else "Copy message",
+                                            tint = if (copiedMessage) Color(0xFF4CAF50)
+                                                   else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                                            modifier = Modifier.size(13.dp)
                                         )
-                                    )
-                            )
-                            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
-                                if (message.isLoading) {
-                                    TypingIndicator()
-                                } else if (message.content.isNotBlank()) {
-                                    Text(
-                                        text = message.content,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        lineHeight = 20.sp
-                                    )
+                                        Text(
+                                            text = if (copiedMessage) "Copied" else "Copy",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (copiedMessage) Color(0xFF4CAF50)
+                                                    else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -838,7 +1182,11 @@ private fun TypingIndicator() {
 // ── Image preview strip ───────────────────────────────────────────────────────
 
 @Composable
-private fun ImagePreviewStrip(bitmap: Bitmap, onRemove: () -> Unit) {
+private fun ImagePreviewStrip(
+    isLoading: Boolean,
+    bitmap: Bitmap?,
+    onRemove: () -> Unit
+) {
     Surface(
         modifier = Modifier
             .fillMaxWidth()
@@ -851,19 +1199,45 @@ private fun ImagePreviewStrip(bitmap: Bitmap, onRemove: () -> Unit) {
             modifier = Modifier.padding(10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Image(
-                bitmap = bitmap.asImageBitmap(),
-                contentDescription = "Selected image",
-                modifier = Modifier
-                    .size(52.dp)
-                    .clip(RoundedCornerShape(8.dp)),
-                contentScale = ContentScale.Crop
-            )
+            if (bitmap != null) {
+                Image(
+                    bitmap = bitmap.asImageBitmap(),
+                    contentDescription = "Selected image",
+                    modifier = Modifier
+                        .size(52.dp)
+                        .clip(RoundedCornerShape(8.dp)),
+                    contentScale = ContentScale.Crop
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .size(52.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(MaterialTheme.colorScheme.surfaceContainer),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (isLoading) {
+                        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                    } else {
+                        Icon(
+                            Icons.Default.Image,
+                            contentDescription = "Preview unavailable",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
+            }
             Spacer(Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
-                Text("Image attached", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
                 Text(
-                    "Will be sent with your message",
+                    if (bitmap == null && !isLoading) "Image unavailable" else "Image attached",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium
+                )
+                Text(
+                    if (bitmap == null && !isLoading) "Could not load preview for this image"
+                    else "Will be sent with your message",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -957,6 +1331,49 @@ private fun ApiKeyBanner(platformName: String, onAddKeyClick: () -> Unit = {}) {
                 color = MaterialTheme.colorScheme.onErrorContainer,
                 modifier = Modifier.weight(1f)
             )
+        }
+    }
+}
+
+// ── Error banner ──────────────────────────────────────────────────────────────
+
+@Composable
+private fun ErrorBanner(message: String, onDismiss: () -> Unit) {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 4.dp),
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.errorContainer,
+        tonalElevation = 0.dp
+    ) {
+        Row(
+            modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                Icons.Default.ErrorOutline,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onErrorContainer,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onErrorContainer,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            IconButton(onClick = onDismiss, modifier = Modifier.size(28.dp)) {
+                Icon(
+                    Icons.Default.Close,
+                    contentDescription = "Dismiss error",
+                    tint = MaterialTheme.colorScheme.onErrorContainer,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
         }
     }
 }

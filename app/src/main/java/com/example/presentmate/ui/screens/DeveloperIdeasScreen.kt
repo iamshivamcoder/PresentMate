@@ -31,10 +31,16 @@ fun DeveloperIdeasScreen(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     var showAddDialog by remember { mutableStateOf(false) }
 
+    val isVibrant = com.example.presentmate.ui.theme.LocalIsVibrantTheme.current
+
     Scaffold(
+        containerColor = if (isVibrant) androidx.compose.ui.graphics.Color.Transparent else MaterialTheme.colorScheme.background,
         topBar = {
             TopAppBar(
                 title = { Text("Developer Portal") },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = if (isVibrant) androidx.compose.ui.graphics.Color.Transparent else MaterialTheme.colorScheme.surface
+                ),
                 navigationIcon = {
                     IconButton(onClick = onNavigateBack) {
                         Icon(Icons.Default.ArrowBack, contentDescription = "Back")

@@ -163,13 +163,19 @@ fun LocationPickerScreen(
         )
     }
 
+    val isVibrant = com.example.presentmate.ui.theme.LocalIsVibrantTheme.current
+
     Scaffold(
+        containerColor = if (isVibrant) androidx.compose.ui.graphics.Color.Transparent else MaterialTheme.colorScheme.background,
         topBar = {
             // Custom top bar with back button and search bar
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surface)
+                    .background(
+                        if (isVibrant) androidx.compose.ui.graphics.Color.Transparent
+                        else MaterialTheme.colorScheme.surface
+                    )
                     .padding(horizontal = 4.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {

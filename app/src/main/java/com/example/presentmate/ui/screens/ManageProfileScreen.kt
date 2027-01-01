@@ -35,12 +35,15 @@ fun ManageProfileScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
 
+    val isVibrant = com.example.presentmate.ui.theme.LocalIsVibrantTheme.current
+
     Scaffold(
+        containerColor = if (isVibrant) androidx.compose.ui.graphics.Color.Transparent else MaterialTheme.colorScheme.background,
         snackbarHost = { SnackbarHost(snackbarHostState) },
         bottomBar = {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
-                color = MaterialTheme.colorScheme.surface,
+                color = if (isVibrant) androidx.compose.ui.graphics.Color(0xD9101538) else MaterialTheme.colorScheme.surface,
                 shadowElevation = 8.dp
             ) {
                 Button(

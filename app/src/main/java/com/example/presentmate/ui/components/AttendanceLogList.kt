@@ -1,49 +1,58 @@
 package com.example.presentmate.ui.components
 
+import android.text.format.DateFormat
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 import com.example.presentmate.db.AttendanceRecord
 import com.example.presentmate.db.DeletedRecord
 import com.example.presentmate.db.PresentMateDatabase
+import com.example.presentmate.ui.components.common.ClockTimePickerDialog
 import com.example.presentmate.utils.DateTimeFormatters
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
-import java.util.*
+import java.util.Date
 
 @Composable
 fun AttendanceLogList(records: List<AttendanceRecord>, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val database = remember { PresentMateDatabase.getDatabase(context) }
     val scope = rememberCoroutineScope()
+    val zone = remember { ZoneId.systemDefault() }
+    val is24Hour = remember(context) { DateFormat.is24HourFormat(context) }
+
     var showEditDialog by remember { mutableStateOf(false) }
     var recordToEdit by remember { mutableStateOf<AttendanceRecord?>(null) }
-    var editedTimeInText by remember { mutableStateOf("") }
-    var editedTimeOutText by remember { mutableStateOf("") }
-    val timeFormat = remember { DateTimeFormatters.timeFormat }
+    var editedTimeInMillis by remember { mutableStateOf<Long?>(null) }
+    var editedTimeOutMillis by remember { mutableStateOf<Long?>(null) }
+    var activePickerField by remember { mutableStateOf<String?>(null) }
+    var editError by remember { mutableStateOf<String?>(null) }
+
     var showDeleteDialog by remember { mutableStateOf(false) }
     var recordToDelete by remember { mutableStateOf<AttendanceRecord?>(null) }
 
-    val recordsByDate = remember(records) {
+    val recordsByDate = remember(records, zone) {
         records.groupBy {
-            Instant.ofEpochMilli(it.date).atZone(ZoneId.systemDefault()).toLocalDate()
+            Instant.ofEpochMilli(it.date).atZone(zone).toLocalDate()
         }.toSortedMap(compareByDescending { it })
     }
 
@@ -63,51 +72,124 @@ fun AttendanceLogList(records: List<AttendanceRecord>, modifier: Modifier = Modi
         return
     }
 
+    fun anchorToDate(date: LocalDate, hour: Int, minute: Int): Long {
+        return date.atTime(hour, minute).atZone(zone).toInstant().toEpochMilli()
+    }
+
     val currentRecordToEdit = recordToEdit
     if (showEditDialog && currentRecordToEdit != null) {
-        val recordDate = Instant.ofEpochMilli(currentRecordToEdit.date).atZone(ZoneId.systemDefault()).toLocalDate()
+        val recordDate = Instant.ofEpochMilli(currentRecordToEdit.date).atZone(zone).toLocalDate()
+        val timeInVal = editedTimeInMillis
+        val timeOutVal = editedTimeOutMillis
+        val isTimeOrderInvalid = timeInVal != null && timeOutVal != null && timeOutVal < timeInVal
+
         AlertDialog(
-            onDismissRequest = { showEditDialog = false },
+            onDismissRequest = {
+                activePickerField = null
+                editError = null
+                showEditDialog = false
+            },
             title = { Text("Edit Session") },
             text = {
-                Column {
-                    Text("Date: ${recordDate.format(DateTimeFormatter.ofLocalizedDate(FormatStyle.FULL))}")
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text("Time In:")
-                    TextField(
-                        value = editedTimeInText,
-                        onValueChange = { editedTimeInText = it }
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(
+                        text = recordDate.format(DateTimeFormatter.ofLocalizedDate(FormatStyle.FULL)),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.Medium
                     )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text("Time Out:")
-                    TextField(
-                        value = editedTimeOutText,
-                        onValueChange = { editedTimeOutText = it }
+
+                    TimePickerFieldRow(
+                        label = "Time In",
+                        valueText = timeInVal?.let { DateTimeFormatters.formatTime(it) } ?: "Not set",
+                        onClick = { activePickerField = "timeIn" }
                     )
+
+                    TimePickerFieldRow(
+                        label = "Time Out",
+                        valueText = timeOutVal?.let { DateTimeFormatters.formatTime(it) } ?: "Ongoing",
+                        onClick = { activePickerField = "timeOut" },
+                        onClear = if (timeOutVal != null) {
+                            {
+                                editedTimeOutMillis = null
+                                editError = null
+                            }
+                        } else null
+                    )
+
+                    val displayedError = editError ?: if (isTimeOrderInvalid) {
+                        "Time Out must be after or equal to Time In."
+                    } else null
+
+                    if (displayedError != null) {
+                        Text(
+                            text = displayedError,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
                 }
             },
             confirmButton = {
                 TextButton(
+                    enabled = !isTimeOrderInvalid,
                     onClick = {
+                        if (editedTimeInMillis != null && editedTimeOutMillis != null && editedTimeOutMillis!! < editedTimeInMillis!!) {
+                            editError = "Time Out must be after or equal to Time In."
+                            return@TextButton
+                        }
                         scope.launch {
-                            val parsedTimeIn = try { timeFormat.parse(editedTimeInText)?.time } catch (_: Exception) { null }
-                            val parsedTimeOut = try { timeFormat.parse(editedTimeOutText)?.time } catch (_: Exception) { null }
                             database.attendanceDao().updateRecord(
                                 currentRecordToEdit.copy(
-                                    timeIn = parsedTimeIn,
-                                    timeOut = parsedTimeOut
+                                    timeIn = editedTimeInMillis,
+                                    timeOut = editedTimeOutMillis
                                 )
                             )
+                            activePickerField = null
+                            editError = null
                             showEditDialog = false
                         }
                     }
                 ) { Text("Save") }
             },
             dismissButton = {
-                TextButton(onClick = { showEditDialog = false }) { Text("Cancel") }
+                TextButton(
+                    onClick = {
+                        activePickerField = null
+                        editError = null
+                        showEditDialog = false
+                    }
+                ) { Text("Cancel") }
             }
         )
+
+        val pickerField = activePickerField
+        if (pickerField != null) {
+            val baseMillis = when (pickerField) {
+                "timeIn" -> editedTimeInMillis ?: currentRecordToEdit.timeIn ?: System.currentTimeMillis()
+                else -> editedTimeOutMillis ?: currentRecordToEdit.timeOut ?: editedTimeInMillis ?: System.currentTimeMillis()
+            }
+            val baseZdt = Instant.ofEpochMilli(baseMillis).atZone(zone)
+            ClockTimePickerDialog(
+                title = if (pickerField == "timeIn") "Select Time In" else "Select Time Out",
+                initialHour = baseZdt.hour,
+                initialMinute = baseZdt.minute,
+                is24Hour = is24Hour,
+                onDismiss = { activePickerField = null },
+                onConfirm = { hour, minute ->
+                    val anchoredMillis = anchorToDate(recordDate, hour, minute)
+                    if (pickerField == "timeIn") {
+                        editedTimeInMillis = anchoredMillis
+                    } else {
+                        editedTimeOutMillis = anchoredMillis
+                    }
+                    editError = null
+                    activePickerField = null
+                }
+            )
+        }
     }
+
     val currentRecordToDelete = recordToDelete
     if (showDeleteDialog && currentRecordToDelete != null) {
         AlertDialog(
@@ -120,6 +202,7 @@ fun AttendanceLogList(records: List<AttendanceRecord>, modifier: Modifier = Modi
                         database.attendanceDao().insertDeletedRecord(
                             DeletedRecord(
                                 originalId = currentRecordToDelete.id,
+                                userId = currentRecordToDelete.userId,
                                 date = currentRecordToDelete.date,
                                 timeIn = currentRecordToDelete.timeIn,
                                 timeOut = currentRecordToDelete.timeOut,
@@ -154,8 +237,10 @@ fun AttendanceLogList(records: List<AttendanceRecord>, modifier: Modifier = Modi
                         record = record,
                         onEdit = { r ->
                             recordToEdit = r
-                            editedTimeInText = r.timeIn?.let { timeFormat.format(Date(it)) } ?: ""
-                            editedTimeOutText = r.timeOut?.let { timeFormat.format(Date(it)) } ?: ""
+                            editedTimeInMillis = r.timeIn
+                            editedTimeOutMillis = r.timeOut
+                            editError = null
+                            activePickerField = null
                             showEditDialog = true
                         },
                         onDelete = { r ->
@@ -163,6 +248,65 @@ fun AttendanceLogList(records: List<AttendanceRecord>, modifier: Modifier = Modi
                             showDeleteDialog = true
                         }
                     )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TimePickerFieldRow(
+    label: String,
+    valueText: String,
+    onClick: () -> Unit,
+    onClear: (() -> Unit)? = null
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .clickable(onClick = onClick),
+            shape = RoundedCornerShape(12.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Schedule,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Text(
+                        text = valueText,
+                        style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+                if (onClear != null) {
+                    TextButton(
+                        onClick = onClear,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                    ) {
+                        Text("Clear", style = MaterialTheme.typography.labelMedium)
+                    }
                 }
             }
         }

@@ -1,5 +1,6 @@
 package com.example.presentmate.ui.screens
 
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
@@ -7,6 +8,7 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,15 +26,17 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Launch
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Key
-import androidx.compose.material.icons.automirrored.filled.Launch
 import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -42,6 +46,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
@@ -68,6 +73,10 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.example.presentmate.ai.AIPlatform
 import com.example.presentmate.ai.AIPreferences
+import com.example.presentmate.ai.AIResponse
+import com.example.presentmate.ai.AIServiceFactory
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 @Composable
@@ -77,13 +86,71 @@ fun AIPreferencesScreen() {
     var selectedPlatform by remember { mutableStateOf(AIPreferences.getPlatform(context)) }
     // Each platform's key is loaded independently
     var apiKey by remember { mutableStateOf(AIPreferences.getApiKeyFor(context, selectedPlatform)) }
+    var hasKeyMap by remember {
+        mutableStateOf(AIPlatform.entries.associateWith { AIPreferences.hasKeyFor(context, it) })
+    }
+    var pendingPlatformSwitch by remember { mutableStateOf<AIPlatform?>(null) }
     var temperature by remember { mutableFloatStateOf(AIPreferences.getTemperature(context)) }
     var maxTokens by remember { mutableIntStateOf(AIPreferences.getMaxTokens(context)) }
     var showKey by remember { mutableStateOf(false) }
     // Fix #15 — key test state: null=untested, true=valid, false=invalid
     var keyTestState by remember { mutableStateOf<Boolean?>(null) }
     var keyTesting by remember { mutableStateOf(false) }
+    var keyTestJob by remember { mutableStateOf<Job?>(null) }
     val scope = rememberCoroutineScope()
+
+    fun refreshKeyMap() {
+        hasKeyMap = AIPlatform.entries.associateWith { AIPreferences.hasKeyFor(context, it) }
+    }
+
+    pendingPlatformSwitch?.let { targetPlatform ->
+        val targetHasKey = hasKeyMap[targetPlatform] == true
+        val keyStatusLine = if (targetHasKey) {
+            "API key saved"
+        } else {
+            "No API key saved — you'll need to enter one"
+        }
+        val imageNote = if (selectedPlatform.supportsImages != targetPlatform.supportsImages) {
+            if (targetPlatform.supportsImages) {
+                "\n\nCapability change: Switching from Text only to Text + Images."
+            } else {
+                "\n\nWarning: Switching from Text + Images to Text only. Image analysis won't be available on ${targetPlatform.displayName}."
+            }
+        } else {
+            ""
+        }
+        AlertDialog(
+            onDismissRequest = { pendingPlatformSwitch = null },
+            title = { Text("Switch AI Model?", fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "Switch from ${selectedPlatform.displayName} to ${targetPlatform.displayName}?\n\n" +
+                        "Target key status: $keyStatusLine$imageNote"
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    keyTestJob?.cancel()
+                    keyTestJob = null
+                    keyTesting = false
+                    keyTestState = null
+                    AIPreferences.setPlatform(context, targetPlatform)
+                    selectedPlatform = targetPlatform
+                    // Load this provider's own key into the field
+                    apiKey = AIPreferences.getApiKeyFor(context, targetPlatform)
+                    showKey = false
+                    pendingPlatformSwitch = null
+                }) {
+                    Text("Switch")
+                }
+            },
+            dismissButton = {
+                OutlinedButton(onClick = { pendingPlatformSwitch = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
 
     Column(
         modifier = Modifier
@@ -98,17 +165,15 @@ fun AIPreferencesScreen() {
         // ── Platform cards ────────────────────────────────────────────────────
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             AIPlatform.entries.forEach { platform ->
-                val hasSavedKey = AIPreferences.hasKeyFor(context, platform)
+                val hasSavedKey = hasKeyMap[platform] == true
                 PlatformCard(
                     platform = platform,
                     isSelected = platform == selectedPlatform,
                     hasSavedKey = hasSavedKey,
                     onClick = {
-                        selectedPlatform = platform
-                        AIPreferences.setPlatform(context, platform)
-                        // Load this provider's own key into the field
-                        apiKey = AIPreferences.getApiKeyFor(context, platform)
-                        showKey = false
+                        if (platform != selectedPlatform) {
+                            pendingPlatformSwitch = platform
+                        }
                     }
                 )
             }
@@ -132,7 +197,10 @@ fun AIPreferencesScreen() {
                 // Key field
                 OutlinedTextField(
                     value = apiKey,
-                    onValueChange = { apiKey = it },
+                    onValueChange = {
+                        apiKey = it
+                        keyTestState = null
+                    },
                     modifier = Modifier.fillMaxWidth(),
                     label = { Text("Paste your ${selectedPlatform.displayName} key") },
                     visualTransformation = if (showKey) VisualTransformation.None
@@ -161,25 +229,69 @@ fun AIPreferencesScreen() {
                     )
                 )
 
-                // Get key link
-                val ctx = LocalContext.current
-                TextButton(
-                    onClick = {
-                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(selectedPlatform.apiKeyUrl))
-                        ctx.startActivity(intent)
-                    },
-                    modifier = Modifier.align(Alignment.Start)
+                // Get key link + optional Remove Key button
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Icon(
-                        Icons.AutoMirrored.Filled.Launch,
-                        contentDescription = null,
-                        modifier = Modifier.size(14.dp)
-                    )
-                    Spacer(Modifier.width(4.dp))
-                    Text(
-                        "Get your free key →",
-                        style = MaterialTheme.typography.labelMedium
-                    )
+                    TextButton(
+                        onClick = {
+                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(selectedPlatform.apiKeyUrl))
+                            try {
+                                context.startActivity(intent)
+                            } catch (_: ActivityNotFoundException) {
+                                Toast.makeText(
+                                    context,
+                                    "No browser app found to open this link",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        }
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.Launch,
+                            contentDescription = null,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            "Get your free key →",
+                            style = MaterialTheme.typography.labelMedium
+                        )
+                    }
+
+                    if (hasKeyMap[selectedPlatform] == true) {
+                        TextButton(
+                            onClick = {
+                                keyTestJob?.cancel()
+                                keyTestJob = null
+                                keyTesting = false
+                                keyTestState = null
+                                AIPreferences.removeApiKeyFor(context, selectedPlatform)
+                                apiKey = ""
+                                refreshKeyMap()
+                                Toast.makeText(
+                                    context,
+                                    "${selectedPlatform.displayName} key removed",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        ) {
+                            Icon(
+                                Icons.Default.Delete,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                "Remove Key",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+                    }
                 }
 
                 // Save + Test buttons
@@ -188,26 +300,41 @@ fun AIPreferencesScreen() {
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     // Test Key button (Fix #15)
-                    androidx.compose.material3.OutlinedButton(
+                    OutlinedButton(
                         onClick = {
-                            if (apiKey.isBlank()) {
+                            val trimmedKey = apiKey.trim()
+                            if (trimmedKey.isBlank()) {
                                 Toast.makeText(context, "Enter a key first", Toast.LENGTH_SHORT).show()
                                 return@OutlinedButton
                             }
+                            keyTestJob?.cancel()
+                            val testingPlatform = selectedPlatform
                             keyTesting = true
                             keyTestState = null
-                            scope.launch {
-                                keyTestState = try {
-                                    val svc = com.example.presentmate.ai.AIServiceFactory.create(
-                                        platform = selectedPlatform,
-                                        apiKey = apiKey.trim()
-                                    )
-                                    if (svc == null) false else {
-                                        val result = svc.sendMessage("hi")
-                                        result is com.example.presentmate.ai.AIResponse.Success
+                            keyTestJob = scope.launch {
+                                try {
+                                    val valid = try {
+                                        val svc = AIServiceFactory.create(
+                                            platform = testingPlatform,
+                                            apiKey = trimmedKey
+                                        )
+                                        if (svc == null) false else {
+                                            val result = svc.sendMessage("hi")
+                                            result is AIResponse.Success
+                                        }
+                                    } catch (e: CancellationException) {
+                                        throw e
+                                    } catch (_: Exception) {
+                                        false
                                     }
-                                } catch (e: Exception) { false }
-                                keyTesting = false
+                                    if (selectedPlatform == testingPlatform) {
+                                        keyTestState = valid
+                                    }
+                                } finally {
+                                    if (selectedPlatform == testingPlatform) {
+                                        keyTesting = false
+                                    }
+                                }
                             }
                         },
                         modifier = Modifier.weight(1f),
@@ -223,8 +350,22 @@ fun AIPreferencesScreen() {
 
                     Button(
                         onClick = {
-                            AIPreferences.setApiKeyFor(context, selectedPlatform, apiKey.trim())
+                            val trimmedKey = apiKey.trim()
+                            if (trimmedKey.isBlank()) {
+                                Toast.makeText(
+                                    context,
+                                    "Please enter an API key",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                                return@Button
+                            }
+                            keyTestJob?.cancel()
+                            keyTestJob = null
+                            keyTesting = false
+                            AIPreferences.setApiKeyFor(context, selectedPlatform, trimmedKey)
+                            apiKey = trimmedKey
                             keyTestState = null
+                            refreshKeyMap()
                             Toast.makeText(
                                 context,
                                 "✓ ${selectedPlatform.displayName} key saved",
@@ -318,7 +459,10 @@ fun AIPreferencesScreen() {
                 Spacer(Modifier.height(4.dp))
                 Text("Max Response Length", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium)
                 val tokenOptions = listOf(512, 1024, 2048, 4096)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     tokenOptions.forEach { tokens ->
                         FilterChip(
                             selected = maxTokens == tokens,

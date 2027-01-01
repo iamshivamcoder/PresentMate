@@ -38,9 +38,34 @@ data class ChangelogEntry(
 
 private val changelog = listOf(
     ChangelogEntry(
+        version = "2.2",
+        date = "09 Aug 2026",
+        isLatest = true,
+        changes = listOf(
+            "🔥 Study Streak feature: Build consistency with automated streak tracking based on your attendance",
+            "🏆 Milestone badges: Unlock new achievement badges for 3, 7, 14, 21, and 30 day streaks",
+            "🎁 Rewards system: Earn points as you hit new streak milestones to keep the motivation high",
+            "📈 Streak Insights: Interactive calendar and graph to visualize your study patterns",
+            "🛠️ Reliability fixes: Drive restore migrations, chart calculations, Recycle Bin, time edits, and navigation chrome"
+        )
+    ),
+    ChangelogEntry(
+        version = "2.1",
+        date = "01 Aug 2026",
+        isLatest = false,
+        changes = listOf(
+            "🎨 Vibrant Theme Mode with gradient backgrounds and modern aesthetics",
+            "🎯 Weekly Goal adjustments: Slider mapped to 40-80 hours with new current week logic",
+            "🤖 AI Model switcher now displays confirmation dialog",
+            "🔔 Fixed Session notifications to suppress if a session is already active",
+            "🕒 Upgraded to modern Clock-style Time Pickers for session adjustments",
+            "📝 AI Chat now supports full Markdown rendering for rich text formatting"
+        )
+    ),
+    ChangelogEntry(
         version = "2.0",
         date = "06 Jul 2026",
-        isLatest = true,
+        isLatest = false,
         changes = listOf(
             "💬 AI Chat History — ChatGPT-style persistent conversations with New Chat & History browser",
             "📊 Modern Interactive Charts — Bezier curves, scrubbing tooltips, haptic feedback, MIN/MAX badges",

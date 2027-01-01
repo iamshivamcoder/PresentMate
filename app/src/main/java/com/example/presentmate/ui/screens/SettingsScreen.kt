@@ -4,7 +4,6 @@ import android.content.Context
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -16,8 +15,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -31,11 +30,10 @@ import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Verified
-import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -47,7 +45,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -61,6 +59,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import com.example.presentmate.db.AttendanceRecord
 import com.example.presentmate.db.PresentMateDatabase
@@ -82,11 +81,14 @@ fun getAppVersion(context: Context): String {
 @Composable
 fun ImportConfirmDialog(
     records: List<AttendanceRecord>,
+    isImporting: Boolean = false,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit
 ) {
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = {
+            if (!isImporting) onDismiss()
+        },
         title = { Text("Confirm Import") },
         text = {
             Column {
@@ -100,12 +102,25 @@ fun ImportConfirmDialog(
             }
         },
         confirmButton = {
-            Button(onClick = onConfirm) {
-                Text("Import")
+            Button(
+                onClick = onConfirm,
+                enabled = !isImporting
+            ) {
+                if (isImporting) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp
+                    )
+                } else {
+                    Text("Import")
+                }
             }
         },
         dismissButton = {
-            OutlinedButton(onClick = onDismiss) {
+            OutlinedButton(
+                onClick = onDismiss,
+                enabled = !isImporting
+            ) {
                 Text("Cancel")
             }
         }
@@ -115,24 +130,42 @@ fun ImportConfirmDialog(
 @Composable
 fun SettingsScreen(
     navController: NavHostController,
-    db: PresentMateDatabase = PresentMateDatabase.getDatabase(LocalContext.current),
+    db: PresentMateDatabase? = null,
     authViewModel: com.example.presentmate.ui.viewmodel.AuthViewModel = androidx.hilt.navigation.compose.hiltViewModel()
 ) {
     val context = LocalContext.current
+    val database = remember(db, context) { db ?: PresentMateDatabase.getDatabase(context) }
     val scope = rememberCoroutineScope()
-    
-    val uid = com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.uid ?: "unassigned"
-    val deletedRecordsFlow = remember(db, uid) {
-        db.attendanceDao().getAllDeletedRecords(uid).map { it.size }
+
+    val authState by authViewModel.authState.collectAsStateWithLifecycle()
+    var firebaseUser by remember { mutableStateOf(FirebaseAuth.getInstance().currentUser) }
+    DisposableEffect(Unit) {
+        val auth = FirebaseAuth.getInstance()
+        val listener = FirebaseAuth.AuthStateListener { updatedAuth ->
+            firebaseUser = updatedAuth.currentUser
+        }
+        auth.addAuthStateListener(listener)
+        onDispose {
+            auth.removeAuthStateListener(listener)
+        }
+    }
+    val currentUser = remember(authState, firebaseUser) {
+        firebaseUser ?: FirebaseAuth.getInstance().currentUser
+    }
+    val isSignedIn = currentUser != null
+
+    val uid = currentUser?.uid ?: "unassigned"
+    val deletedRecordsFlow = remember(database, uid) {
+        database.attendanceDao().getAllDeletedRecords(uid).map { it.size }
     }
     val deletedRecordsCount by deletedRecordsFlow.collectAsStateWithLifecycle(initialValue = 0)
-    
-    val allRecordsFlow = remember(db, uid) {
-        db.attendanceDao().getAllRecords(uid)
+
+    val allRecordsFlow = remember(database, uid) {
+        database.attendanceDao().getAllRecords(uid)
     }
     val allRecords by allRecordsFlow.collectAsStateWithLifecycle(initialValue = emptyList())
     val appVersion = remember { getAppVersion(context) }
-    
+
     var isExporting by remember { mutableStateOf(false) }
     var isImporting by remember { mutableStateOf(false) }
     var showImportConfirmDialog by remember { mutableStateOf(false) }
@@ -141,7 +174,6 @@ fun SettingsScreen(
     var isBackingUpToDrive by remember { mutableStateOf(false) }
     var isRestoringFromDrive by remember { mutableStateOf(false) }
     var showRestoreConfirm by remember { mutableStateOf(false) }
-    
 
     var pendingDriveAction by remember { mutableStateOf<(() -> Unit)?>(null) }
 
@@ -197,8 +229,6 @@ fun SettingsScreen(
         }
     }
 
-
-
     // SAF launcher for creating export file
     val exportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("text/csv")
@@ -206,7 +236,9 @@ fun SettingsScreen(
         uri?.let {
             isExporting = true
             scope.launch {
-                val records = db.attendanceDao().getAllRecords((com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.uid ?: "unassigned")).first()
+                val records = database.attendanceDao().getAllRecords(
+                    FirebaseAuth.getInstance().currentUser?.uid ?: "unassigned"
+                ).first()
                 when (val result = DataTransferManager.exportToCSV(context, it, records)) {
                     is DataTransferManager.ExportResult.Success -> {
                         Toast.makeText(
@@ -231,7 +263,7 @@ fun SettingsScreen(
         uri?.let {
             isImporting = true
             scope.launch {
-                val currentUserId = com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.uid ?: "unassigned"
+                val currentUserId = FirebaseAuth.getInstance().currentUser?.uid ?: "unassigned"
                 when (val result = DataTransferManager.importFromCSV(context, it, currentUserId)) {
                     is DataTransferManager.ImportResult.Success -> {
                         pendingImportRecords = result.records
@@ -250,21 +282,37 @@ fun SettingsScreen(
     if (showImportConfirmDialog && pendingImportRecords.isNotEmpty()) {
         ImportConfirmDialog(
             records = pendingImportRecords,
+            isImporting = isImporting,
             onConfirm = {
+                if (isImporting) return@ImportConfirmDialog
+                isImporting = true
+                val recordsToInsert = pendingImportRecords
                 scope.launch {
-                    db.attendanceDao().insertAll(pendingImportRecords)
-                    Toast.makeText(
-                        context,
-                        "Imported ${pendingImportRecords.size} records",
-                        Toast.LENGTH_SHORT
-                    ).show()
-                    pendingImportRecords = emptyList()
-                    showImportConfirmDialog = false
+                    try {
+                        database.attendanceDao().insertAll(recordsToInsert)
+                        Toast.makeText(
+                            context,
+                            "Imported ${recordsToInsert.size} records",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                        pendingImportRecords = emptyList()
+                        showImportConfirmDialog = false
+                    } catch (e: Exception) {
+                        Toast.makeText(
+                            context,
+                            "Import failed: ${e.message}",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    } finally {
+                        isImporting = false
+                    }
                 }
             },
             onDismiss = {
-                pendingImportRecords = emptyList()
-                showImportConfirmDialog = false
+                if (!isImporting) {
+                    pendingImportRecords = emptyList()
+                    showImportConfirmDialog = false
+                }
             }
         )
     }
@@ -306,10 +354,9 @@ fun SettingsScreen(
                 containerColor = MaterialTheme.colorScheme.surfaceVariant
             )
         ) {
-            val user = FirebaseAuth.getInstance().currentUser
-            val displayName = user?.displayName ?: "User"
-            val email = user?.email ?: "Not signed in"
-            
+            val displayName = currentUser?.displayName ?: "User"
+            val email = currentUser?.email ?: "Not signed in"
+
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -334,7 +381,7 @@ fun SettingsScreen(
                 }
 
                 Spacer(modifier = Modifier.width(16.dp))
-                
+
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = displayName,
@@ -347,19 +394,22 @@ fun SettingsScreen(
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    
+
                     Spacer(modifier = Modifier.height(4.dp))
-                    
+
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Box(
                             modifier = Modifier
                                 .size(8.dp)
                                 .clip(CircleShape)
-                                .background(Color.Green) // Status indicator
+                                .background(
+                                    if (isSignedIn) Color(0xFF22C55E)
+                                    else MaterialTheme.colorScheme.outline
+                                )
                         )
                         Spacer(modifier = Modifier.width(4.dp))
                         Text(
-                            text = "Online",
+                            text = if (isSignedIn) "Online" else "Signed out",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -367,7 +417,7 @@ fun SettingsScreen(
                 }
             }
         }
-        
+
         SettingsGroup("Profile") {
             SettingsItem(
                 title = "Manage Profile",
@@ -403,7 +453,7 @@ fun SettingsScreen(
                     }
                 },
                 trailingContent = if (isExporting) {
-                    { CircularProgressIndicator(modifier = Modifier.width(24.dp)) }
+                    { CircularProgressIndicator(modifier = Modifier.size(24.dp)) }
                 } else null
             )
             SettingsItem(
@@ -416,7 +466,7 @@ fun SettingsScreen(
                     }
                 },
                 trailingContent = if (isImporting) {
-                    { CircularProgressIndicator(modifier = Modifier.width(24.dp)) }
+                    { CircularProgressIndicator(modifier = Modifier.size(24.dp)) }
                 } else null
             )
             SettingsItem(
@@ -430,7 +480,7 @@ fun SettingsScreen(
                     }
                 },
                 trailingContent = if (isBackingUpToDrive) {
-                    { CircularProgressIndicator(modifier = Modifier.width(24.dp)) }
+                    { CircularProgressIndicator(modifier = Modifier.size(24.dp)) }
                 } else null
             )
             SettingsItem(
@@ -443,7 +493,7 @@ fun SettingsScreen(
                     }
                 },
                 trailingContent = if (isRestoringFromDrive) {
-                    { CircularProgressIndicator(modifier = Modifier.width(24.dp)) }
+                    { CircularProgressIndicator(modifier = Modifier.size(24.dp)) }
                 } else null
             )
         }
@@ -467,13 +517,11 @@ fun SettingsScreen(
         }
 
         SettingsGroup("Account") {
-            val authState by authViewModel.authState.collectAsStateWithLifecycle()
-            
             SettingsItem(
                 title = if (authState is com.example.presentmate.ui.viewmodel.AuthState.Authenticated) "Sign Out" else "Sign In",
                 description = "Manage your Google account session",
-                icon = androidx.compose.material.icons.Icons.Default.Verified,
-                onClick = { 
+                icon = Icons.Default.Verified,
+                onClick = {
                     if (authState is com.example.presentmate.ui.viewmodel.AuthState.Authenticated) {
                         authViewModel.signOut()
                         navController.navigate("login") {
@@ -549,9 +597,8 @@ fun SettingsItem(
     trailingContent: @Composable (() -> Unit)? = null
 ) {
     Card(
-        modifier = modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick),
+        onClick = onClick,
+        modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surfaceContainer
@@ -564,14 +611,14 @@ fun SettingsItem(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Icon(
-                imageVector = icon, 
-                contentDescription = title, 
+                imageVector = icon,
+                contentDescription = title,
                 tint = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.padding(end = 12.dp)
             )
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = title, 
+                    text = title,
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Medium
                 )
@@ -589,4 +636,3 @@ fun SettingsItem(
         }
     }
 }
-

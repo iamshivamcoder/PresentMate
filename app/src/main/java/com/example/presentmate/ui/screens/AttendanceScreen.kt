@@ -1,8 +1,7 @@
 package com.example.presentmate.ui.screens
 
-import android.app.TimePickerDialog
-import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.combinedClickable
+import android.text.format.DateFormat
+import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,10 +12,13 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -27,12 +29,10 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -40,17 +40,17 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
-import com.example.presentmate.data.GeofencePreferencesRepository
 import com.example.presentmate.ui.components.AttendanceLogList
+import com.example.presentmate.ui.components.HomeStreakCard
 import com.example.presentmate.ui.components.LeapingFrogTimer
+import com.example.presentmate.ui.components.common.ClockTimePickerDialog
 import com.example.presentmate.utils.DateTimeFormatters
-import com.example.presentmate.utils.LocationUtils
 import com.example.presentmate.viewmodel.AttendanceViewModel
-import kotlinx.coroutines.launch
-import java.util.Calendar
+import java.time.Instant
+import java.time.ZoneId
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun AttendanceScreen(
     modifier: Modifier = Modifier,
@@ -62,14 +62,11 @@ fun AttendanceScreen(
     var recordedTimeAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     var showEditTimeInDialog by remember { mutableStateOf(false) }  // Fix #4
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
 
     val ongoingSession by viewModel.ongoingSession.collectAsStateWithLifecycle()
     val attendanceRecords by viewModel.allRecords.collectAsStateWithLifecycle()
+    val streakSnapshot by viewModel.streakSnapshot.collectAsStateWithLifecycle()
     val sessionInProgress = ongoingSession != null
-
-    LocationUtils.isLocationEnabled(context)
-    GeofencePreferencesRepository.isGeofenceEnabled(context)
 
     val listState = rememberLazyListState()
     val isExpanded by remember {
@@ -95,6 +92,13 @@ fun AttendanceScreen(
                 }
             }
 
+            item {
+                HomeStreakCard(
+                    snapshot = streakSnapshot,
+                    onClick = { navController?.navigate("streakInsights") }
+                )
+            }
+
             // Session control buttons
             item {
                 Row(
@@ -104,21 +108,25 @@ fun AttendanceScreen(
                     val btnModifier = Modifier.weight(1f).height(56.dp)
 
                     if (sessionInProgress) {
-                        // Disabled Time In — long-press to retroactively edit (Fix #4)
                         OutlinedButton(
-                            onClick = { },
-                            enabled = false,
-                            modifier = btnModifier.combinedClickable(
-                                onClick = {},
-                                onLongClick = { showEditTimeInDialog = true }
-                            ),
+                            onClick = { showEditTimeInDialog = true },
+                            modifier = btnModifier,
                             shape = RoundedCornerShape(16.dp)
-                        ) { Text("Time In", style = MaterialTheme.typography.titleMedium) }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Edit,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Edit Time In", style = MaterialTheme.typography.titleSmall)
+                        }
                         Button(
                             onClick = {
-                                val t = DateTimeFormatters.formatTime(System.currentTimeMillis())
+                                val actionTimestamp = System.currentTimeMillis()
+                                val t = DateTimeFormatters.formatTime(actionTimestamp)
                                 dialogMessage = "End session at $t?"
-                                recordedTimeAction = { viewModel.endSession() }
+                                recordedTimeAction = { viewModel.endSession(actionTimestamp) }
                                 showDialog = true
                             },
                             modifier = btnModifier,
@@ -127,9 +135,10 @@ fun AttendanceScreen(
                     } else {
                         Button(
                             onClick = {
-                                val t = DateTimeFormatters.formatTime(System.currentTimeMillis())
+                                val actionTimestamp = System.currentTimeMillis()
+                                val t = DateTimeFormatters.formatTime(actionTimestamp)
                                 dialogMessage = "Start session at $t?"
-                                recordedTimeAction = { viewModel.startSession() }
+                                recordedTimeAction = { viewModel.startSession(actionTimestamp) }
                                 showDialog = true
                             },
                             modifier = btnModifier,
@@ -147,11 +156,22 @@ fun AttendanceScreen(
 
             if (sessionInProgress) {
                 item {
-                    Text(
-                        "Session in progress...",
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.secondary
-                    )
+                    val startedAt = ongoingSession?.timeIn?.let { DateTimeFormatters.formatTime(it) }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (startedAt != null) {
+                                "Session in progress since $startedAt"
+                            } else {
+                                "Session in progress..."
+                            },
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.secondary
+                        )
+                    }
                 }
             }
 
@@ -212,30 +232,31 @@ fun AttendanceScreen(
         )
     }
 
-    // Fix #4 — retroactive Time In edit via TimePickerDialog
+    // Fix #4 — retroactive Time In edit via Material 3 ClockTimePickerDialog
     if (showEditTimeInDialog) {
-        showEditTimeInDialog = false
-        val now = Calendar.getInstance()
-        TimePickerDialog(
-            context,
-            { _, hour, minute ->
-                val cal = Calendar.getInstance().apply {
-                    set(Calendar.HOUR_OF_DAY, hour)
-                    set(Calendar.MINUTE, minute)
-                    set(Calendar.SECOND, 0)
-                }
-                scope.launch {
-                    viewModel.updateSessionTimeIn(cal.timeInMillis)
-                }
-                android.widget.Toast.makeText(
+        val baseMillis = ongoingSession?.timeIn ?: System.currentTimeMillis()
+        val zone = ZoneId.systemDefault()
+        val baseZdt = Instant.ofEpochMilli(baseMillis).atZone(zone)
+        ClockTimePickerDialog(
+            title = "Edit Time In",
+            initialHour = baseZdt.hour,
+            initialMinute = baseZdt.minute,
+            is24Hour = DateFormat.is24HourFormat(context),
+            onDismiss = { showEditTimeInDialog = false },
+            onConfirm = { hour, minute ->
+                val updatedMillis = baseZdt.toLocalDate()
+                    .atTime(hour, minute)
+                    .atZone(zone)
+                    .toInstant()
+                    .toEpochMilli()
+                viewModel.updateSessionTimeIn(updatedMillis)
+                showEditTimeInDialog = false
+                Toast.makeText(
                     context,
                     "Session start time updated",
-                    android.widget.Toast.LENGTH_SHORT
+                    Toast.LENGTH_SHORT
                 ).show()
-            },
-            now.get(Calendar.HOUR_OF_DAY),
-            now.get(Calendar.MINUTE),
-            false
-        ).show()
+            }
+        )
     }
 }

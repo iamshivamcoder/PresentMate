@@ -11,8 +11,10 @@ import android.content.Intent
 class BootCompletedReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action == Intent.ACTION_BOOT_COMPLETED) {
-            // Re-schedule 9:30 AM session reminder
-            SessionReminderScheduler.scheduleNext(context)
+            // Re-schedule 9:30 AM session reminder if enabled
+            if (SessionReminderScheduler.isReminderEnabled(context)) {
+                SessionReminderScheduler.scheduleNext(context)
+            }
 
             // Re-schedule morning/evening step-detection windows (9–10 AM, 8–9 PM)
             StepWindowScheduler.ensureScheduled(context)
