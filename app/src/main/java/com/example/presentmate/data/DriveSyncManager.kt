@@ -102,8 +102,11 @@ class DriveSyncManager @Inject constructor(
     suspend fun restoreDatabaseFromDrive(): Result<Boolean> = withContext(Dispatchers.IO) {
         var backupDb: com.example.presentmate.db.PresentMateDatabase? = null
         val backupDbName = "presentmate_temp_backup.db"
+        val zipFile = File(context.cacheDir, ZIP_FILE_NAME)
         try {
             val driveService = getDriveService()
+            val userId = firebaseAuth.currentUser?.uid
+                ?: throw IllegalStateException("User must be logged in to restore from Drive")
 
             // 1. Find the backup
             val fileList = driveService.files().list()
@@ -118,7 +121,6 @@ class DriveSyncManager @Inject constructor(
             }
 
             val fileId = fileList.files[0].id
-            val zipFile = File(context.cacheDir, ZIP_FILE_NAME)
 
             // 2. Download the backup
             withContext(Dispatchers.IO) {
@@ -127,42 +129,49 @@ class DriveSyncManager @Inject constructor(
                 }
             }
 
-            // 3. Unzip to temporary backup database location
+            // 3. Unzip to temporary backup database location (clear any stale temp DB files first)
+            context.deleteDatabase(backupDbName)
             extractDatabaseZip(zipFile, backupDbName)
-            zipFile.delete()
 
-            // 4. Safely merge/replace data using Room to prevent SQLite corruption
-            // We instantiate the backup database. Room will handle any schema migrations required!
+            // 4. Safely merge/replace data using Room to prevent SQLite corruption.
+            // Register ALL_MIGRATIONS and omit fallbackToDestructiveMigration so corrupt or
+            // incompatible backups fail safely instead of wiping user data.
             backupDb = androidx.room.Room.databaseBuilder(
                 context,
                 com.example.presentmate.db.PresentMateDatabase::class.java,
                 backupDbName
-            ).fallbackToDestructiveMigration(true).build()
+            ).addMigrations(*com.example.presentmate.db.PresentMateDatabase.ALL_MIGRATIONS).build()
+
+            // Validate the backup opens cleanly and read all 9 tables for the signed-in user
+            // into memory BEFORE clearing currentDb, so a read failure never wipes local data.
+            val records = backupDb.attendanceDao().getAllRecordsNonFlow(userId)
+            val deletedRecords = backupDb.attendanceDao().getAllDeletedRecordsNonFlow(userId)
+            val places = backupDb.savedPlaceDao().getAllNonFlow(userId)
+            val sessions = backupDb.studySessionLogDao().getAllNonFlow(userId)
+            val steps = backupDb.stepActivityLogDao().getAll(userId)
+            val activityEvents = backupDb.activityEventDao().getAllEventsNonFlow(userId)
+            val chatSessions = backupDb.chatSessionDao().getAllSessionsNonFlow(userId)
+            val chatMessages = backupDb.chatSessionDao().getAllMessagesNonFlow(userId)
+            val developerIdeas = backupDb.developerIdeaDao().getAllIdeasNonFlow(userId)
 
             val currentDb = com.example.presentmate.db.PresentMateDatabase.getDatabase(context)
 
-            // Perform a safe data-level replace
+            // Perform a safe atomic data-level replace
             currentDb.withTransaction {
                 currentDb.clearAllTables()
-                
-                // Copy AttendanceRecords
-                val records = backupDb.attendanceDao().getAllRecordsNonFlow((com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.uid ?: "unassigned"))
+
                 currentDb.attendanceDao().insertAll(records)
-                
-                // Copy SavedPlaces
-                val places = backupDb.savedPlaceDao().getAllNonFlow((com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.uid ?: "unassigned"))
+                currentDb.attendanceDao().insertAllDeletedRecords(deletedRecords)
                 currentDb.savedPlaceDao().insertAll(places)
-                
-                // Copy StudySessions
-                val sessions = backupDb.studySessionLogDao().getAllNonFlow((com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.uid ?: "unassigned"))
                 currentDb.studySessionLogDao().insertAll(sessions)
-                
-                // Copy StepLogs
-                val steps = backupDb.stepActivityLogDao().getAll((com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.uid ?: "unassigned"))
                 currentDb.stepActivityLogDao().insertAll(steps)
+                currentDb.activityEventDao().insertEvents(activityEvents)
+                currentDb.chatSessionDao().insertAllSessions(chatSessions)
+                currentDb.chatSessionDao().insertAllMessages(chatMessages)
+                currentDb.developerIdeaDao().insertAllIdeas(developerIdeas)
             }
 
-            Log.d(TAG, "Successfully restored database safely via Room")
+            Log.d(TAG, "Successfully restored all 9 tables safely via Room")
             Result.success(true)
 
         } catch (e: UserRecoverableAuthIOException) {
@@ -172,6 +181,7 @@ class DriveSyncManager @Inject constructor(
             Log.e(TAG, "Failed to restore from Drive", e)
             Result.failure(e)
         } finally {
+            if (zipFile.exists()) zipFile.delete()
             backupDb?.close()
             context.deleteDatabase(backupDbName)
         }
@@ -201,7 +211,7 @@ class DriveSyncManager @Inject constructor(
             // Add manifest.json
             val manifestJson = """
                 {
-                    "schemaVersion": 9,
+                    "schemaVersion": ${com.example.presentmate.db.PresentMateDatabase.DATABASE_VERSION},
                     "userId": "${firebaseAuth.currentUser?.uid ?: ""}",
                     "timestamp": ${System.currentTimeMillis()},
                     "appVersion": "${context.packageManager.getPackageInfo(context.packageName, 0).versionName}"

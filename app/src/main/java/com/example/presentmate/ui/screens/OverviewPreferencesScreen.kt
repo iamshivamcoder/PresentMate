@@ -34,38 +34,44 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.navigation.NavHostController
+import kotlin.math.roundToInt
 
 @Composable
 fun OverviewPreferencesScreen() {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("overview_prefs", Context.MODE_PRIVATE) }
-    
-    // Default weekly goal is 10 hours
-    var weeklyGoalHours by remember { 
-        mutableFloatStateOf(prefs.getFloat("weekly_goal_hours", 10f))
+
+    // Default weekly goal is 40 hours (supported range: 40-80 hours)
+    var weeklyGoalHours by remember {
+        mutableFloatStateOf(prefs.getFloat("weekly_goal_hours", 40f).coerceIn(40f, 80f))
     }
     var tempGoalHours by remember { mutableFloatStateOf(weeklyGoalHours) }
     var showConfirmDialog by remember { mutableStateOf(false) }
 
     if (showConfirmDialog) {
+        val pendingHours = tempGoalHours.roundToInt()
         AlertDialog(
-            onDismissRequest = { showConfirmDialog = false },
+            onDismissRequest = {
+                tempGoalHours = weeklyGoalHours
+                showConfirmDialog = false
+            },
             title = { Text("Update Weekly Goal") },
-            text = { Text("Are you sure you want to set your weekly study goal to ${tempGoalHours.toInt()} hours?") },
+            text = { Text("Are you sure you want to set your weekly study goal to $pendingHours hours?") },
             confirmButton = {
                 Button(onClick = {
-                    weeklyGoalHours = tempGoalHours
-                    prefs.edit().putFloat("weekly_goal_hours", weeklyGoalHours).apply()
+                    val roundedGoal = tempGoalHours.roundToInt().toFloat().coerceIn(40f, 80f)
+                    weeklyGoalHours = roundedGoal
+                    tempGoalHours = roundedGoal
+                    prefs.edit().putFloat("weekly_goal_hours", roundedGoal).apply()
                     showConfirmDialog = false
                 }) {
                     Text("Confirm")
                 }
             },
             dismissButton = {
-                OutlinedButton(onClick = { 
+                OutlinedButton(onClick = {
                     tempGoalHours = weeklyGoalHours
-                    showConfirmDialog = false 
+                    showConfirmDialog = false
                 }) {
                     Text("Cancel")
                 }
@@ -97,37 +103,57 @@ fun OverviewPreferencesScreen() {
                         Column(modifier = Modifier.weight(1f)) {
                             Text("Weekly Goal", style = MaterialTheme.typography.titleMedium)
                             Text(
-                                "Set your target study hours per week",
+                                "Set your target study hours per week (40–80h)",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
-                    
+
                     Spacer(modifier = Modifier.padding(8.dp))
-                    
+
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            text = "${weeklyGoalHours.toInt()} Hours",
+                            text = "${tempGoalHours.roundToInt()} Hours",
                             style = MaterialTheme.typography.headlineSmall,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.weight(1f)
                         )
                     }
-                    
+
                     Slider(
                         value = tempGoalHours,
-                        onValueChange = { 
-                            tempGoalHours = it 
+                        onValueChange = {
+                            tempGoalHours = it
                         },
                         onValueChangeFinished = {
-                            showConfirmDialog = true
+                            if (tempGoalHours.roundToInt() != weeklyGoalHours.roundToInt()) {
+                                showConfirmDialog = true
+                            } else {
+                                tempGoalHours = weeklyGoalHours
+                            }
                         },
-                        valueRange = 1f..100f,
-                        steps = 98,
+                        valueRange = 40f..80f,
+                        steps = 39,
                         modifier = Modifier.fillMaxWidth()
                     )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "40h",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = "80h",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             }
         }

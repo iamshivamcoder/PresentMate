@@ -10,6 +10,8 @@ import android.Manifest
 import android.content.pm.PackageManager
 import androidx.core.content.ContextCompat
 import com.example.presentmate.data.CalendarSyncPreferences
+import androidx.lifecycle.SavedStateHandle
+import com.example.presentmate.db.ChatSessionDao
 import com.example.presentmate.db.PresentMateDatabase
 import com.example.presentmate.db.AttendanceDao
 import com.example.presentmate.ui.screens.*
@@ -40,7 +42,13 @@ class PresentMateUITest {
     fun testAIAssistantScreen_InputBarIsVisible() {
         // Mock dependencies for ViewModel to avoid hiltViewModel() lookup crash in unit tests
         val attendanceDao = mockk<AttendanceDao>(relaxed = true)
-        val mockViewModel = AIAssistantViewModel(attendanceDao, ApplicationProvider.getApplicationContext())
+        val chatSessionDao = mockk<ChatSessionDao>(relaxed = true)
+        val mockViewModel = AIAssistantViewModel(
+            attendanceDao,
+            chatSessionDao,
+            ApplicationProvider.getApplicationContext(),
+            SavedStateHandle()
+        )
         
         composeTestRule.setContent {
             AIAssistantScreen(viewModel = mockViewModel)
@@ -166,7 +174,7 @@ class PresentMateUITest {
     @Test
     fun testAboutDeveloperScreen_Exists() {
         composeTestRule.setContent {
-            AboutDeveloperScreen()
+            AboutDeveloperScreen(onNavigateToSecret = {})
         }
         
         composeTestRule.onNodeWithText("Shivam").assertExists()

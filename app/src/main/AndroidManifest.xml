@@ -105,6 +105,7 @@
             android:exported="false">
             <intent-filter>
                 <action android:name="com.example.presentmate.ACTION_SESSION_REMINDER" />
+                <action android:name="com.example.presentmate.ACTION_SESSION_SNOOZE" />
                 <action android:name="com.example.presentmate.ACTION_YESS_SESSION" />
             </intent-filter>
         </receiver>

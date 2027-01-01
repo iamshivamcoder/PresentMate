@@ -85,8 +85,11 @@ fun LocationScreen(
     val selectedLocation = savedPlaces.lastOrNull()?.let { org.osmdroid.util.GeoPoint(it.latitude, it.longitude) }
     val selectedLocationName = savedPlaces.lastOrNull()?.name
 
+    val isVibrant = com.example.presentmate.ui.theme.LocalIsVibrantTheme.current
+
     Scaffold(
-        modifier = modifier
+        modifier = modifier,
+        containerColor = if (isVibrant) androidx.compose.ui.graphics.Color.Transparent else colorScheme.background
     ) { paddingValues ->
         Column(
             modifier = Modifier

@@ -1,38 +1,105 @@
 package com.example.presentmate.viewmodel
 
-import com.google.firebase.auth.FirebaseAuth
-
+import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.presentmate.data.StreakCalculator
+import com.example.presentmate.data.StreakSnapshot
 import com.example.presentmate.db.AttendanceDao
 import com.example.presentmate.db.AttendanceRecord
+import com.example.presentmate.worker.ReminderSnoozeScheduler
+import com.google.firebase.auth.FirebaseAuth
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
+@OptIn(ExperimentalCoroutinesApi::class)
 @HiltViewModel
-class AttendanceViewModel @Inject constructor(private val attendanceDao: AttendanceDao) : ViewModel() {
+class AttendanceViewModel private constructor(
+    private val attendanceDao: AttendanceDao,
+    private val appContext: Context?,
+    @Suppress("UNUSED_PARAMETER") fromHilt: Boolean
+) : ViewModel() {
 
-    val ongoingSession: StateFlow<AttendanceRecord?> = attendanceDao.getOngoingSessionFlow((com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.uid ?: "unassigned"))
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+    @Inject
+    constructor(
+        attendanceDao: AttendanceDao,
+        @ApplicationContext context: Context
+    ) : this(attendanceDao, context, true)
 
-    val allRecords: StateFlow<List<AttendanceRecord>> = attendanceDao.getAllRecords((com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.uid ?: "unassigned"))
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    constructor(attendanceDao: AttendanceDao) : this(attendanceDao, null, false)
 
-    fun startSession() {
-        viewModelScope.launch {
-            val now = System.currentTimeMillis()
-            attendanceDao.insertRecord(AttendanceRecord(userId = com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.uid ?: "unassigned", date = now, timeIn = now, timeOut = null))
+    private fun resolveUserId(): String {
+        return try {
+            FirebaseAuth.getInstance().currentUser?.uid ?: "unassigned"
+        } catch (_: Exception) {
+            "test_user"
         }
     }
 
-    fun endSession() {
+    private val authUidFlow: Flow<String> = callbackFlow {
+        val auth = try {
+            FirebaseAuth.getInstance()
+        } catch (_: Exception) {
+            trySend("test_user")
+            close()
+            return@callbackFlow
+        }
+        trySend(auth.currentUser?.uid ?: "unassigned")
+        val listener = FirebaseAuth.AuthStateListener { firebaseAuth ->
+            trySend(firebaseAuth.currentUser?.uid ?: "unassigned")
+        }
+        auth.addAuthStateListener(listener)
+        awaitClose {
+            auth.removeAuthStateListener(listener)
+        }
+    }.distinctUntilChanged()
+
+    val ongoingSession: StateFlow<AttendanceRecord?> = authUidFlow
+        .flatMapLatest { uid -> attendanceDao.getOngoingSessionFlow(uid) }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    val allRecords: StateFlow<List<AttendanceRecord>> = authUidFlow
+        .flatMapLatest { uid -> attendanceDao.getAllRecords(uid) }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val streakSnapshot: StateFlow<StreakSnapshot> = allRecords
+        .map { records -> StreakCalculator.calculate(records) }
+        .stateIn(
+            viewModelScope,
+            SharingStarted.Eagerly,
+            StreakCalculator.calculate(emptyList())
+        )
+
+    fun startSession(timestamp: Long = System.currentTimeMillis()) {
+        viewModelScope.launch {
+            attendanceDao.insertRecord(
+                AttendanceRecord(
+                    userId = resolveUserId(),
+                    date = timestamp,
+                    timeIn = timestamp,
+                    timeOut = null
+                )
+            )
+            appContext?.let { ReminderSnoozeScheduler.cancel(it) }
+        }
+    }
+
+    fun endSession(timestamp: Long = System.currentTimeMillis()) {
         viewModelScope.launch {
             ongoingSession.value?.let {
-                attendanceDao.updateRecord(it.copy(timeOut = System.currentTimeMillis()))
+                attendanceDao.updateRecord(it.copy(timeOut = timestamp))
             }
         }
     }

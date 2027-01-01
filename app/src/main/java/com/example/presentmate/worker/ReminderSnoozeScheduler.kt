@@ -12,6 +12,7 @@ import android.util.Log
  */
 object ReminderSnoozeScheduler {
 
+    const val ACTION_SNOOZE = "com.example.presentmate.ACTION_SESSION_SNOOZE"
     private const val REQUEST_CODE = 4010
     private const val TAG = "ReminderSnoozeScheduler"
 
@@ -23,7 +24,7 @@ object ReminderSnoozeScheduler {
         Log.d(TAG, "Snooze scheduled in $delayMinutes min (trigger at $triggerAt)")
 
         val intent = Intent(context, SessionReminderReceiver::class.java).apply {
-            action = SessionReminderScheduler.ACTION_ALARM
+            action = ACTION_SNOOZE
         }
         val pendingIntent = PendingIntent.getBroadcast(
             context,
@@ -47,7 +48,7 @@ object ReminderSnoozeScheduler {
     /** Cancel any pending snooze. */
     fun cancel(context: Context) {
         val intent = Intent(context, SessionReminderReceiver::class.java).apply {
-            action = SessionReminderScheduler.ACTION_ALARM
+            action = ACTION_SNOOZE
         }
         val pendingIntent = PendingIntent.getBroadcast(
             context,
@@ -56,5 +57,6 @@ object ReminderSnoozeScheduler {
             PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
         ) ?: return
         (context.getSystemService(Context.ALARM_SERVICE) as AlarmManager).cancel(pendingIntent)
+        pendingIntent.cancel()
     }
 }

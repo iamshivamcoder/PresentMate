@@ -283,8 +283,11 @@ fun GeofenceScreen(
         }
     }
 
+    val isVibrant = com.example.presentmate.ui.theme.LocalIsVibrantTheme.current
+
     Scaffold(
-        modifier = modifier
+        modifier = modifier,
+        containerColor = if (isVibrant) androidx.compose.ui.graphics.Color.Transparent else colorScheme.background
     ) { paddingValues ->
         Box(
             modifier = Modifier
@@ -337,7 +340,10 @@ fun GeofenceScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
-                                .background(colorScheme.surface)
+                                .background(
+                                    if (isVibrant) androidx.compose.ui.graphics.Color(0xCC14193D)
+                                    else colorScheme.surface
+                                )
                                 .padding(20.dp)
                         ) {
                             Text(

@@ -5,10 +5,11 @@ import android.net.Uri
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.presentmate.ai.AIPlatform
+import com.example.presentmate.ai.AIPreferences
 import com.example.presentmate.ai.AIResponse
 import com.example.presentmate.ai.AIService
 import com.example.presentmate.ai.AIServiceFactory
-import com.example.presentmate.ai.AIPreferences
 import com.example.presentmate.ai.ParsedAttendance
 import com.example.presentmate.db.AttendanceDao
 import com.example.presentmate.db.ChatMessageEntity
@@ -16,11 +17,19 @@ import com.example.presentmate.db.ChatSession
 import com.example.presentmate.db.ChatSessionDao
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.UUID
 import javax.inject.Inject
 
@@ -59,7 +68,8 @@ data class AIAssistantUiState(
     val error: String? = null,
     val confirmationState: ConfirmationState = ConfirmationState.None,
     val apiKeyMissing: Boolean = false,
-    val currentSessionId: String? = null
+    val currentSessionId: String? = null,
+    val activePlatform: AIPlatform = AIPlatform.GEMINI
 )
 
 /**
@@ -77,8 +87,14 @@ class AIAssistantViewModel @Inject constructor(
     savedStateHandle: SavedStateHandle
 ) : ViewModel() {
 
-    private val _uiState = MutableStateFlow(AIAssistantUiState())
+    private val _uiState = MutableStateFlow(
+        AIAssistantUiState(activePlatform = AIPreferences.getPlatform(context))
+    )
     val uiState: StateFlow<AIAssistantUiState> = _uiState.asStateFlow()
+
+    private var isSessionLoading = false
+    private var loadSessionJob: Job? = null
+    private var activeRequestJob: Job? = null
 
     private val uid: String
         get() = com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.uid ?: "unassigned"
@@ -101,11 +117,18 @@ class AIAssistantViewModel @Inject constructor(
     }
 
     fun refreshAiServiceState() {
+        val platform = AIPreferences.getPlatform(context)
         val service = getAiService()
         val isMissing = service == null
-        _uiState.update { it.copy(apiKeyMissing = isMissing) }
+        _uiState.update {
+            it.copy(
+                activePlatform = platform,
+                apiKeyMissing = isMissing
+            )
+        }
 
-        if (!isMissing && _uiState.value.messages.isEmpty()) {
+        val state = _uiState.value
+        if (!isMissing && !isSessionLoading && state.currentSessionId == null && state.messages.isEmpty()) {
             addMessage(ChatMessage(
                 content = "👋 Hi! I'm your AI assistant. I can help you with:\n\n" +
                         "• Understanding your attendance data\n" +
@@ -117,34 +140,69 @@ class AIAssistantViewModel @Inject constructor(
         }
     }
 
+    /** Switch the active AI provider and refresh service availability. */
+    fun switchPlatform(platform: AIPlatform) {
+        AIPreferences.setPlatform(context, platform)
+        refreshAiServiceState()
+    }
+
+    /** Dismiss the transient error banner. */
+    fun clearError() {
+        _uiState.update { it.copy(error = null) }
+    }
+
     /** Load an existing session and its messages from DB */
     fun loadSession(sessionId: String) {
-        viewModelScope.launch {
-            val service = getAiService()
-            val isMissing = service == null
-            val messages = chatSessionDao.getMessages(sessionId).map { entity ->
-                ChatMessage(
-                    id = entity.id,
-                    content = entity.content,
-                    isFromUser = entity.isFromUser,
-                    imageUri = entity.imageUriString?.let { Uri.parse(it) }
-                )
-            }
-            _uiState.update { it.copy(
-                messages = messages,
+        loadSessionJob?.cancel()
+        isSessionLoading = true
+        val platform = AIPreferences.getPlatform(context)
+        val isMissing = getAiService() == null
+        _uiState.update {
+            it.copy(
                 currentSessionId = sessionId,
-                apiKeyMissing = isMissing
-            )}
+                apiKeyMissing = isMissing,
+                activePlatform = platform,
+                error = null
+            )
+        }
+        loadSessionJob = viewModelScope.launch {
+            try {
+                val messages = chatSessionDao.getMessages(sessionId).map { entity ->
+                    ChatMessage(
+                        id = entity.id,
+                        content = entity.content,
+                        isFromUser = entity.isFromUser,
+                        imageUri = entity.imageUriString?.let { Uri.parse(it) }
+                    )
+                }
+                _uiState.update {
+                    it.copy(
+                        messages = messages,
+                        currentSessionId = sessionId,
+                        apiKeyMissing = getAiService() == null,
+                        activePlatform = AIPreferences.getPlatform(context)
+                    )
+                }
+            } finally {
+                isSessionLoading = false
+            }
         }
     }
 
     /** Start a completely new session, clearing the current messages */
     fun startNewSession() {
-        _uiState.update { it.copy(
-            messages = emptyList(),
-            currentSessionId = null,
-            confirmationState = ConfirmationState.None
-        )}
+        loadSessionJob?.cancel()
+        activeRequestJob?.cancel()
+        isSessionLoading = false
+        _uiState.update {
+            it.copy(
+                messages = emptyList(),
+                isLoading = false,
+                error = null,
+                currentSessionId = null,
+                confirmationState = ConfirmationState.None
+            )
+        }
         refreshAiServiceState()
     }
 
@@ -153,6 +211,23 @@ class AIAssistantViewModel @Inject constructor(
         viewModelScope.launch {
             chatSessionDao.deleteMessagesForSession(sessionId)
             chatSessionDao.deleteSession(sessionId)
+            if (_uiState.value.currentSessionId == sessionId) {
+                _uiState.update { it.copy(currentSessionId = null) }
+            }
+        }
+    }
+
+    /** Delete all sessions and their messages for the given user. */
+    fun clearAllSessions(userId: String) {
+        viewModelScope.launch {
+            val sessions = chatSessionDao.getAllSessions(userId).first()
+            sessions.forEach { session ->
+                chatSessionDao.deleteMessagesForSession(session.id)
+            }
+            chatSessionDao.clearAllSessions(userId)
+            if (userId == uid) {
+                _uiState.update { it.copy(currentSessionId = null) }
+            }
         }
     }
 
@@ -192,40 +267,34 @@ class AIAssistantViewModel @Inject constructor(
     }
 
     fun sendMessage(text: String) {
+        if (_uiState.value.isLoading) return
         val service = getAiService()
         if (text.isBlank() || service == null) return
 
         val userMsg = ChatMessage(content = text, isFromUser = true)
         val loadingMsg = ChatMessage(content = "Thinking...", isFromUser = false, isLoading = true)
+        _uiState.update { it.copy(isLoading = true, error = null) }
         addMessage(userMsg)
         addMessage(loadingMsg)
 
-        viewModelScope.launch {
-            val sessionId = ensureSession(text)
-            persistMessage(sessionId, userMsg)
+        activeRequestJob = viewModelScope.launch {
+            try {
+                val sessionId = ensureSession(text)
+                persistMessage(sessionId, userMsg)
 
-            val contextualPrompt = buildContextualPrompt(text)
-            val response = service.sendMessage(contextualPrompt)
-            when (response) {
-                is AIResponse.Success -> {
-                    removeLoadingMessage()
-                    val aiMsg = ChatMessage(
-                        content = response.message,
-                        isFromUser = false,
-                        extractedRecords = response.extractedRecords
-                    )
-                    addMessage(aiMsg)
-                    persistMessage(sessionId, aiMsg)
-                    if (response.extractedRecords.isNotEmpty()) {
-                        promptFirstConfirmation(response.extractedRecords)
-                    }
-                }
-                is AIResponse.Error -> {
-                    removeLoadingMessage()
-                    val errMsg = ChatMessage(content = "❌ ${response.message}", isFromUser = false)
-                    addMessage(errMsg)
-                    persistMessage(sessionId, errMsg)
-                }
+                val contextualPrompt = buildContextualPrompt(text)
+                val response = service.sendMessage(contextualPrompt)
+                handleAiResponse(sessionId, response)
+            } catch (e: CancellationException) {
+                removeLoadingMessage()
+                throw e
+            } catch (e: Exception) {
+                removeLoadingMessage()
+                val errText = e.message ?: "Unexpected error occurred."
+                _uiState.update { it.copy(error = errText) }
+                addMessage(ChatMessage(content = "❌ $errText", isFromUser = false))
+            } finally {
+                _uiState.update { it.copy(isLoading = false) }
             }
         }
     }
@@ -235,47 +304,66 @@ class AIAssistantViewModel @Inject constructor(
      * The actual Bitmap decoding is done inside the coroutine, not stored in state.
      */
     fun sendMessageWithImage(text: String, imageUri: Uri, resolveBitmap: suspend (Uri) -> android.graphics.Bitmap?) {
+        if (_uiState.value.isLoading) return
         val service = getAiService()
         if (service == null) return
         val messageText = text.ifBlank { "Please analyze this attendance sheet" }
         val userMsg = ChatMessage(content = messageText, isFromUser = true, imageUri = imageUri)
         val loadingMsg = ChatMessage(content = "Analyzing image...", isFromUser = false, isLoading = true)
+        _uiState.update { it.copy(isLoading = true, error = null) }
         addMessage(userMsg)
         addMessage(loadingMsg)
 
-        viewModelScope.launch {
-            val sessionId = ensureSession(messageText)
-            persistMessage(sessionId, userMsg)
+        activeRequestJob = viewModelScope.launch {
+            try {
+                val sessionId = ensureSession(messageText)
+                persistMessage(sessionId, userMsg)
 
-            val bitmap = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                resolveBitmap(imageUri)
-            }
-            val response = if (bitmap != null) {
-                val contextualPrompt = buildContextualPrompt(messageText)
-                service.sendMessageWithImage(contextualPrompt, bitmap)
-            } else {
-                AIResponse.Error("Could not decode the selected image.")
-            }
-            when (response) {
-                is AIResponse.Success -> {
-                    removeLoadingMessage()
-                    val aiMsg = ChatMessage(
-                        content = response.message,
-                        isFromUser = false,
-                        extractedRecords = response.extractedRecords
-                    )
-                    addMessage(aiMsg)
-                    persistMessage(sessionId, aiMsg)
-                    if (response.extractedRecords.isNotEmpty()) {
-                        promptFirstConfirmation(response.extractedRecords)
-                    }
+                val bitmap = withContext(Dispatchers.IO) {
+                    resolveBitmap(imageUri)
                 }
-                is AIResponse.Error -> {
-                    removeLoadingMessage()
-                    val errMsg = ChatMessage(content = "❌ ${response.message}", isFromUser = false)
-                    addMessage(errMsg)
-                    persistMessage(sessionId, errMsg)
+                val response = if (bitmap != null) {
+                    val contextualPrompt = buildContextualPrompt(messageText)
+                    service.sendMessageWithImage(contextualPrompt, bitmap)
+                } else {
+                    AIResponse.Error("Could not decode the selected image.")
                 }
+                handleAiResponse(sessionId, response)
+            } catch (e: CancellationException) {
+                removeLoadingMessage()
+                throw e
+            } catch (e: Exception) {
+                removeLoadingMessage()
+                val errText = e.message ?: "Unexpected error occurred."
+                _uiState.update { it.copy(error = errText) }
+                addMessage(ChatMessage(content = "❌ $errText", isFromUser = false))
+            } finally {
+                _uiState.update { it.copy(isLoading = false) }
+            }
+        }
+    }
+
+    private suspend fun handleAiResponse(sessionId: String, response: AIResponse) {
+        when (response) {
+            is AIResponse.Success -> {
+                removeLoadingMessage()
+                val aiMsg = ChatMessage(
+                    content = response.message,
+                    isFromUser = false,
+                    extractedRecords = response.extractedRecords
+                )
+                addMessage(aiMsg)
+                persistMessage(sessionId, aiMsg)
+                if (response.extractedRecords.isNotEmpty()) {
+                    promptFirstConfirmation(response.extractedRecords)
+                }
+            }
+            is AIResponse.Error -> {
+                removeLoadingMessage()
+                _uiState.update { it.copy(error = response.message) }
+                val errMsg = ChatMessage(content = "❌ ${response.message}", isFromUser = false)
+                addMessage(errMsg)
+                persistMessage(sessionId, errMsg)
             }
         }
     }
@@ -337,13 +425,18 @@ class AIAssistantViewModel @Inject constructor(
     }
 
     private suspend fun buildContextualPrompt(userText: String): String {
-        return kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        return withContext(Dispatchers.IO) {
             val allRecords = attendanceDao.getAllRecordsNonFlow(uid).take(50)
             if (allRecords.isNotEmpty()) {
+                val zoneId = ZoneId.systemDefault()
+                val dateFmt = DateTimeFormatter.ISO_LOCAL_DATE
+                val timeFmt = DateTimeFormatter.ofPattern("HH:mm")
                 val dataStr = allRecords.joinToString(separator = "\n") {
-                    val dateStr = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.getDefault()).format(java.util.Date(it.date))
-                    val timeInStr = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date(it.timeIn ?: it.date))
-                    val timeOutStr = it.timeOut?.let { t -> java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date(t)) } ?: "Ongoing"
+                    val dateStr = Instant.ofEpochMilli(it.date).atZone(zoneId).toLocalDate().format(dateFmt)
+                    val timeInStr = Instant.ofEpochMilli(it.timeIn ?: it.date).atZone(zoneId).toLocalTime().format(timeFmt)
+                    val timeOutStr = it.timeOut?.let { t ->
+                        Instant.ofEpochMilli(t).atZone(zoneId).toLocalTime().format(timeFmt)
+                    } ?: "Ongoing"
                     "${dateStr}: ${timeInStr} - ${timeOutStr}"
                 }
                 "[System Context: Here is the user's latest attendance data for reference:\n$dataStr]\n\nUser Message: $userText"

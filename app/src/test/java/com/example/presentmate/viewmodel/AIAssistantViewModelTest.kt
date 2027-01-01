@@ -1,6 +1,7 @@
 package com.example.presentmate.viewmodel
 
 import android.content.Context
+import androidx.lifecycle.SavedStateHandle
 import androidx.test.core.app.ApplicationProvider
 import com.example.presentmate.ai.AIPlatform
 import com.example.presentmate.ai.AIPreferences
@@ -9,6 +10,7 @@ import com.example.presentmate.ai.AIService
 import com.example.presentmate.ai.AIServiceFactory
 import com.example.presentmate.ai.ParsedAttendance
 import com.example.presentmate.db.AttendanceDao
+import com.example.presentmate.db.ChatSessionDao
 import com.example.presentmate.util.MainDispatcherRule
 import com.google.firebase.auth.FirebaseAuth
 import io.mockk.MockKAnnotations
@@ -43,16 +45,28 @@ class AIAssistantViewModelTest {
     @MockK
     private lateinit var attendanceDao: AttendanceDao
 
+    private lateinit var chatSessionDao: ChatSessionDao
+
     @MockK
     private lateinit var aiService: AIService
 
     private lateinit var context: Context
 
+    private fun createViewModel() = AIAssistantViewModel(
+        attendanceDao,
+        chatSessionDao,
+        context,
+        SavedStateHandle()
+    )
+
     @Before
     fun setUp() {
         MockKAnnotations.init(this)
         context = ApplicationProvider.getApplicationContext()
+        chatSessionDao = mockk(relaxed = true)
         coEvery { attendanceDao.insertRecord(any()) } returns Unit
+        coEvery { attendanceDao.insertAll(any()) } returns Unit
+        coEvery { attendanceDao.getAllRecordsNonFlow(any()) } returns emptyList()
 
         mockkStatic(FirebaseAuth::class)
         val mockAuth = mockk<FirebaseAuth>(relaxed = true) {
@@ -64,6 +78,13 @@ class AIAssistantViewModelTest {
 
         mockkObject(AIPreferences)
         mockkObject(AIServiceFactory)
+    }
+
+    private fun awaitIdle(viewModel: AIAssistantViewModel) {
+        val deadline = System.currentTimeMillis() + 5_000L
+        while (viewModel.uiState.value.isLoading && System.currentTimeMillis() < deadline) {
+            Thread.sleep(10)
+        }
     }
 
     @After
@@ -81,7 +102,7 @@ class AIAssistantViewModelTest {
         every { AIPreferences.getMaxTokens(any()) } returns 1024
         every { AIServiceFactory.create(any(), any(), any(), any()) } returns null
 
-        val viewModel = AIAssistantViewModel(attendanceDao, context)
+        val viewModel = createViewModel()
         advanceUntilIdle()
 
         val state = viewModel.uiState.value
@@ -97,7 +118,7 @@ class AIAssistantViewModelTest {
         every { AIPreferences.getMaxTokens(any()) } returns 1024
         every { AIServiceFactory.create(any(), any(), any(), any()) } returns aiService
 
-        val viewModel = AIAssistantViewModel(attendanceDao, context)
+        val viewModel = createViewModel()
         advanceUntilIdle()
 
         val state = viewModel.uiState.value
@@ -117,10 +138,11 @@ class AIAssistantViewModelTest {
         val mockResponse = AIResponse.Success("This is AI response", emptyList())
         coEvery { aiService.sendMessage("Hello") } returns mockResponse
 
-        val viewModel = AIAssistantViewModel(attendanceDao, context)
+        val viewModel = createViewModel()
         advanceUntilIdle()
 
         viewModel.sendMessage("Hello")
+        awaitIdle(viewModel)
         advanceUntilIdle()
 
         val state = viewModel.uiState.value
@@ -143,10 +165,11 @@ class AIAssistantViewModelTest {
         val mockResponse = AIResponse.Success("Found", parsedRecords)
         coEvery { aiService.sendMessage(any()) } returns mockResponse
 
-        val viewModel = AIAssistantViewModel(attendanceDao, context)
+        val viewModel = createViewModel()
         advanceUntilIdle()
 
         viewModel.sendMessage("Test")
+        awaitIdle(viewModel)
         advanceUntilIdle()
 
         assertTrue(viewModel.uiState.value.confirmationState is ConfirmationState.FirstConfirmation)
@@ -157,7 +180,7 @@ class AIAssistantViewModelTest {
         viewModel.onSecondConfirmation()
         advanceUntilIdle()
 
-        coVerify(exactly = 1) { attendanceDao.insertRecord(any()) }
+        coVerify(exactly = 1) { attendanceDao.insertAll(match { it.size == 1 }) }
         assertEquals(ConfirmationState.None, viewModel.uiState.value.confirmationState)
 
         val lastMessage = viewModel.uiState.value.messages.last()
@@ -176,10 +199,11 @@ class AIAssistantViewModelTest {
         val mockResponse = AIResponse.Success("Found", parsedRecords)
         coEvery { aiService.sendMessage(any()) } returns mockResponse
 
-        val viewModel = AIAssistantViewModel(attendanceDao, context)
+        val viewModel = createViewModel()
         advanceUntilIdle()
 
         viewModel.sendMessage("Test")
+        awaitIdle(viewModel)
         advanceUntilIdle()
         assertTrue(viewModel.uiState.value.confirmationState is ConfirmationState.FirstConfirmation)
 
@@ -187,6 +211,7 @@ class AIAssistantViewModelTest {
 
         assertEquals(ConfirmationState.None, viewModel.uiState.value.confirmationState)
         coVerify(exactly = 0) { attendanceDao.insertRecord(any()) }
+        coVerify(exactly = 0) { attendanceDao.insertAll(any()) }
     }
 
     // ─── New Tests (Phase 5) ───────────────────────────────────────────────────
@@ -199,7 +224,7 @@ class AIAssistantViewModelTest {
         every { AIPreferences.getMaxTokens(any()) } returns 1024
         every { AIServiceFactory.create(any(), any(), any(), any()) } returns aiService
 
-        val viewModel = AIAssistantViewModel(attendanceDao, context)
+        val viewModel = createViewModel()
         advanceUntilIdle()
         val initialMessageCount = viewModel.uiState.value.messages.size
 
@@ -221,10 +246,11 @@ class AIAssistantViewModelTest {
         val errorResponse = AIResponse.Error("Rate limit exceeded")
         coEvery { aiService.sendMessage(any()) } returns errorResponse
 
-        val viewModel = AIAssistantViewModel(attendanceDao, context)
+        val viewModel = createViewModel()
         advanceUntilIdle()
 
         viewModel.sendMessage("Hello")
+        awaitIdle(viewModel)
         advanceUntilIdle()
 
         val messages = viewModel.uiState.value.messages
@@ -241,7 +267,7 @@ class AIAssistantViewModelTest {
         every { AIPreferences.getMaxTokens(any()) } returns 1024
         every { AIServiceFactory.create(any(), any(), any(), any()) } returns aiService
 
-        val viewModel = AIAssistantViewModel(attendanceDao, context)
+        val viewModel = createViewModel()
         advanceUntilIdle()
         val messagesBefore = viewModel.uiState.value.messages.size
 
@@ -263,7 +289,7 @@ class AIAssistantViewModelTest {
         every { AIPreferences.getMaxTokens(any()) } returns 1024
         every { AIServiceFactory.create(any(), any(), any(), any()) } returns null
 
-        val viewModel = AIAssistantViewModel(attendanceDao, context)
+        val viewModel = createViewModel()
         advanceUntilIdle()
         assertTrue(viewModel.uiState.value.apiKeyMissing)
 

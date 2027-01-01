@@ -22,7 +22,7 @@ object AIServiceFactory {
     ): AIService? {
         if (apiKey.isBlank()) return null
         return when (platform) {
-            AIPlatform.GEMINI -> GeminiService(apiKey)
+            AIPlatform.GEMINI -> GeminiService(apiKey, temperature, maxTokens)
             AIPlatform.OPENROUTER -> OpenRouterService(apiKey, temperature, maxTokens)
             AIPlatform.GROQ -> GroqService(apiKey, temperature, maxTokens)
             AIPlatform.COHERE -> CohereService(apiKey, temperature, maxTokens)

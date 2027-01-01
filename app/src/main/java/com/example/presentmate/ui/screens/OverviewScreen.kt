@@ -43,17 +43,22 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import android.content.Context
 import com.example.presentmate.db.AttendanceRecord
-import com.example.presentmate.ui.components.common.CollapsibleCard
 import com.example.presentmate.ui.components.GraphSection
+import com.example.presentmate.ui.components.GraphViewType
+import com.example.presentmate.ui.components.HomeStreakCard
 import com.example.presentmate.viewmodel.OverviewViewModel
 import com.example.presentmate.utils.DateTimeFormatters
 
+import java.time.Duration
+import java.time.Instant
 import java.time.LocalDate
 import java.time.YearMonth
+import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
+import java.time.temporal.ChronoUnit
+import java.time.temporal.WeekFields
 import java.util.Locale
-import java.util.concurrent.TimeUnit
 
 @androidx.compose.runtime.Stable
 data class DailySummary(
@@ -66,24 +71,77 @@ data class DailySummary(
 }
 
 @Composable
-fun OverviewScreen(viewModel: OverviewViewModel = hiltViewModel()) {
+fun OverviewScreen(
+    onNavigateToStreakInsights: () -> Unit = {},
+    viewModel: OverviewViewModel = hiltViewModel()
+) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("overview_prefs", Context.MODE_PRIVATE) }
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
-    var weeklyGoalHours by remember { mutableFloatStateOf(prefs.getFloat("weekly_goal_hours", 10f)) }
+    var weeklyGoalHours by remember {
+        mutableFloatStateOf(prefs.getFloat("weekly_goal_hours", 40f).coerceIn(40f, 80f))
+    }
 
     val lifecycleState by lifecycleOwner.lifecycle.currentStateFlow.collectAsStateWithLifecycle()
     androidx.compose.runtime.LaunchedEffect(lifecycleState) {
         if (lifecycleState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) {
-            val newGoal = prefs.getFloat("weekly_goal_hours", 10f)
-            if (weeklyGoalHours != newGoal) {
-                weeklyGoalHours = newGoal
-                viewModel.onDateChange(uiState.currentDisplayDate)
-            } else {
-                weeklyGoalHours = newGoal
+            weeklyGoalHours = prefs.getFloat("weekly_goal_hours", 40f).coerceIn(40f, 80f)
+        }
+    }
+
+    val timeOfDayDistribution = remember(
+        uiState.dailySummaries,
+        uiState.selectedGraphViewType,
+        uiState.currentDisplayDate
+    ) {
+        val zone = ZoneId.systemDefault()
+        val locale = Locale.getDefault()
+        val displayDate = uiState.currentDisplayDate
+        val scopedSummaries = when (uiState.selectedGraphViewType) {
+            GraphViewType.WEEKLY -> {
+                val weekFields = WeekFields.of(locale)
+                val startOfWeek = displayDate.with(weekFields.dayOfWeek(), 1L)
+                val endOfWeek = startOfWeek.plusDays(6)
+                uiState.dailySummaries.filter { !it.date.isBefore(startOfWeek) && !it.date.isAfter(endOfWeek) }
+            }
+            GraphViewType.MONTHLY -> {
+                val targetMonth = YearMonth.from(displayDate)
+                uiState.dailySummaries.filter { YearMonth.from(it.date) == targetMonth }
+            }
+            GraphViewType.YEARLY -> {
+                uiState.dailySummaries.filter { it.date.year == displayDate.year }
             }
         }
+
+        var morning = 0f
+        var afternoon = 0f
+        var evening = 0f
+        var night = 0f
+
+        scopedSummaries.flatMap { it.records }.forEach { record ->
+            val timeIn = record.timeIn ?: return@forEach
+            val timeOut = record.timeOut ?: return@forEach
+            if (timeOut <= timeIn) return@forEach
+
+            var cursor = Instant.ofEpochMilli(timeIn).atZone(zone)
+            val end = Instant.ofEpochMilli(timeOut).atZone(zone)
+            while (cursor.isBefore(end)) {
+                val nextHour = cursor.truncatedTo(ChronoUnit.HOURS).plusHours(1)
+                val segmentEnd = if (nextHour.isBefore(end)) nextHour else end
+                if (!segmentEnd.isAfter(cursor)) break
+                val hours = Duration.between(cursor, segmentEnd).toMillis() / 3_600_000f
+                when (cursor.hour) {
+                    in 5..11 -> morning += hours
+                    in 12..16 -> afternoon += hours
+                    in 17..20 -> evening += hours
+                    else -> night += hours
+                }
+                cursor = segmentEnd
+            }
+        }
+
+        listOf(morning, afternoon, evening, night)
     }
 
     // Group daily summaries by YearMonth for collapsible sections
@@ -91,7 +149,7 @@ fun OverviewScreen(viewModel: OverviewViewModel = hiltViewModel()) {
         uiState.dailySummaries.groupBy { YearMonth.from(it.date) }
             .toSortedMap(compareByDescending { it })
     }
-    // Track expanded state per month — default all expanded
+    // Track expanded state per month — default all expanded without mutating during composition
     val expandedMonths = remember { mutableStateMapOf<YearMonth, Boolean>() }
 
     var selectedDailySummary by remember { mutableStateOf<DailySummary?>(null) }
@@ -103,7 +161,15 @@ fun OverviewScreen(viewModel: OverviewViewModel = hiltViewModel()) {
             .fillMaxSize()
             .padding(16.dp)
     ) {
-        item {
+        item(key = "home_streak_card") {
+            HomeStreakCard(
+                snapshot = uiState.streakSnapshot,
+                onClick = onNavigateToStreakInsights
+            )
+            Spacer(modifier = Modifier.height(16.dp))
+        }
+
+        item(key = "graph_section") {
             GraphSection(
                 viewType = uiState.selectedGraphViewType,
                 displayDate = uiState.currentDisplayDate,
@@ -118,7 +184,7 @@ fun OverviewScreen(viewModel: OverviewViewModel = hiltViewModel()) {
 
         // ── Study Trends & Distribution (ABOVE Daily Breakdown) ───────────────
         if (uiState.dailySummaries.isNotEmpty() && uiState.graphData.isNotEmpty()) {
-            item {
+            item(key = "trends_and_distribution") {
                 Text(
                     text = "Study Trends & Distribution",
                     style = MaterialTheme.typography.titleLarge,
@@ -135,12 +201,16 @@ fun OverviewScreen(viewModel: OverviewViewModel = hiltViewModel()) {
                     Column(modifier = Modifier.padding(16.dp)) {
                         Text("Trend (Hours)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                         Spacer(Modifier.height(16.dp))
-                        val lineChartGoal = if (uiState.selectedGraphViewType == com.example.presentmate.ui.components.GraphViewType.YEARLY) {
+                        val lineChartGoal = if (uiState.selectedGraphViewType == GraphViewType.YEARLY) {
                             (weeklyGoalHours * 52f) / 12f
                         } else {
                             weeklyGoalHours / 7f
                         }
-                        com.example.presentmate.ui.components.EnhancedLineChart(data = uiState.graphData, animationPlayed = true, studyGoal = lineChartGoal)
+                        com.example.presentmate.ui.components.EnhancedLineChart(
+                            data = uiState.graphData,
+                            animationPlayed = true,
+                            studyGoal = lineChartGoal
+                        )
                     }
                 }
 
@@ -150,38 +220,36 @@ fun OverviewScreen(viewModel: OverviewViewModel = hiltViewModel()) {
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
                 ) {
                     Column(modifier = Modifier.padding(16.dp)) {
+                        val periodLabel = when (uiState.selectedGraphViewType) {
+                            GraphViewType.WEEKLY -> "Selected week"
+                            GraphViewType.MONTHLY -> "Selected month"
+                            GraphViewType.YEARLY -> "Selected year"
+                        }
                         Text("Time of Day Distribution", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Text(
+                            text = periodLabel,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                         Spacer(Modifier.height(16.dp))
 
-                        val allRecords = uiState.dailySummaries.flatMap { it.records }
-                        val cal = java.util.Calendar.getInstance()
-                        var morning = 0f
-                        var afternoon = 0f
-                        var evening = 0f
-
-                        allRecords.forEach { r ->
-                            cal.timeInMillis = r.timeIn ?: System.currentTimeMillis()
-                            val hr = cal.get(java.util.Calendar.HOUR_OF_DAY)
-                            val dur = ((r.timeOut ?: System.currentTimeMillis()) - (r.timeIn ?: System.currentTimeMillis())) / 3600000f
-                            when {
-                                hr < 12 -> morning += dur
-                                hr in 12..16 -> afternoon += dur
-                                else -> evening += dur
-                            }
-                        }
-
-                        if (morning > 0 || afternoon > 0 || evening > 0) {
+                        if (timeOfDayDistribution.any { it > 0f }) {
                             com.example.presentmate.ui.components.EnhancedPieChart(
-                                values = listOf(morning, afternoon, evening),
+                                values = timeOfDayDistribution,
                                 colors = listOf(
                                     MaterialTheme.colorScheme.tertiary,
                                     MaterialTheme.colorScheme.secondary,
-                                    MaterialTheme.colorScheme.primary
+                                    MaterialTheme.colorScheme.primary,
+                                    MaterialTheme.colorScheme.outline
                                 ),
-                                labels = listOf("Morning", "Afternoon", "Evening")
+                                labels = listOf("Morning", "Afternoon", "Evening", "Night")
                             )
                         } else {
-                            Text("No time data available for distribution chart.")
+                            Text(
+                                text = "No time data available for this period.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
                 }
@@ -190,7 +258,7 @@ fun OverviewScreen(viewModel: OverviewViewModel = hiltViewModel()) {
 
         // ── Daily Breakdown (month-grouped, collapsible) ───────────────────────
         if (uiState.dailySummaries.isEmpty()) {
-            item {
+            item(key = "empty_attendance") {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -205,7 +273,7 @@ fun OverviewScreen(viewModel: OverviewViewModel = hiltViewModel()) {
                 }
             }
         } else {
-            item {
+            item(key = "daily_breakdown_header") {
                 Text(
                     text = "Daily Breakdown",
                     style = MaterialTheme.typography.titleLarge,
@@ -216,7 +284,7 @@ fun OverviewScreen(viewModel: OverviewViewModel = hiltViewModel()) {
             }
 
             summariesByMonth.forEach { (month, summaries) ->
-                val isExpanded = expandedMonths.getOrPut(month) { true }
+                val isExpanded = expandedMonths[month] ?: true
                 item(key = month.toString()) {
                     MonthHeader(
                         label = month.format(monthFmt),
@@ -226,19 +294,17 @@ fun OverviewScreen(viewModel: OverviewViewModel = hiltViewModel()) {
                         onToggle = { expandedMonths[month] = !isExpanded }
                     )
                 }
-                if (isExpanded) {
-                    items(summaries, key = { it.date.toString() }) { summary ->
-                        AnimatedVisibility(
-                            visible = true,
-                            enter = expandVertically(),
-                            exit = shrinkVertically()
-                        ) {
-                            DailySummaryItem(
-                                summary = summary, 
-                                modifier = Modifier.padding(bottom = 10.dp, start = 8.dp),
-                                onClick = { selectedDailySummary = summary }
-                            )
-                        }
+                items(summaries, key = { it.date.toString() }) { summary ->
+                    AnimatedVisibility(
+                        visible = isExpanded,
+                        enter = expandVertically(),
+                        exit = shrinkVertically()
+                    ) {
+                        DailySummaryItem(
+                            summary = summary,
+                            modifier = Modifier.padding(bottom = 10.dp, start = 8.dp),
+                            onClick = { selectedDailySummary = summary }
+                        )
                     }
                 }
                 item(key = "${month}_spacer") { Spacer(Modifier.height(8.dp)) }

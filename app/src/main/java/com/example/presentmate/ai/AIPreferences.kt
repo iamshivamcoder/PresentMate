@@ -55,22 +55,32 @@ object AIPreferences {
 
     // ── Encrypted prefs for API keys ─────────────────────────────────────────
 
+    @Volatile
+    private var cachedSecurePrefs: SharedPreferences? = null
+
     private fun securePrefs(context: Context): SharedPreferences {
-        return try {
-            val masterKey = MasterKey.Builder(context)
-                .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
-                .build()
-            EncryptedSharedPreferences.create(
-                context,
-                SECURE_PREFS_NAME,
-                masterKey,
-                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
-            )
-        } catch (e: Exception) {
-            // Fallback for devices that can't init the Keystore (extremely rare)
-            Log.e(TAG, "EncryptedSharedPreferences unavailable, falling back to plain prefs", e)
-            context.getSharedPreferences(SECURE_PREFS_NAME + "_plain", Context.MODE_PRIVATE)
+        cachedSecurePrefs?.let { return it }
+        return synchronized(this) {
+            cachedSecurePrefs?.let { return@synchronized it }
+            val appContext = context.applicationContext ?: context
+            val prefs = try {
+                val masterKey = MasterKey.Builder(appContext)
+                    .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
+                    .build()
+                EncryptedSharedPreferences.create(
+                    appContext,
+                    SECURE_PREFS_NAME,
+                    masterKey,
+                    EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+                    EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+                )
+            } catch (e: Exception) {
+                // Fallback for devices that can't init the Keystore (extremely rare)
+                Log.e(TAG, "EncryptedSharedPreferences unavailable, falling back to plain prefs", e)
+                appContext.getSharedPreferences(SECURE_PREFS_NAME + "_plain", Context.MODE_PRIVATE)
+            }
+            cachedSecurePrefs = prefs
+            prefs
         }
     }
 
@@ -86,6 +96,10 @@ object AIPreferences {
     /** Save an API key for a specific provider (encrypted in secure storage). */
     fun setApiKeyFor(context: Context, platform: AIPlatform, key: String) =
         securePrefs(context).edit { putString(platformKeySlot(platform), key) }
+
+    /** Remove the saved API key for a specific provider. */
+    fun removeApiKeyFor(context: Context, platform: AIPlatform) =
+        securePrefs(context).edit { remove(platformKeySlot(platform)) }
 
     /** Returns true if the given provider has a non-blank key saved. */
     fun hasKeyFor(context: Context, platform: AIPlatform): Boolean =

@@ -3,7 +3,6 @@ package com.example.presentmate.ui.screens
 import android.Manifest
 import android.app.AlarmManager
 import android.app.DatePickerDialog
-import android.app.TimePickerDialog
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -49,6 +48,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -61,10 +61,15 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.workDataOf
+import com.example.presentmate.ui.components.common.ClockTimePickerDialog
 import com.example.presentmate.worker.CustomReminderWorker
+import com.example.presentmate.worker.ReminderSnoozeScheduler
 import com.example.presentmate.worker.SessionReminderScheduler
 import com.example.presentmate.worker.StepSyncWorker
 import com.google.gson.Gson
@@ -85,29 +90,38 @@ fun NotificationPreferencesScreen() {
     var reminderEnabled by remember { mutableStateOf(prefs.getBoolean("reminder_enabled", true)) }
     var progressReportEnabled by remember { mutableStateOf(prefs.getBoolean("progress_report_enabled", true)) }
 
-    val hasNotificationPermission = remember {
+    fun checkNotificationPermission(): Boolean =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             ContextCompat.checkSelfPermission(
                 context, Manifest.permission.POST_NOTIFICATIONS
             ) == PackageManager.PERMISSION_GRANTED
         } else true
-    }
 
-    val canScheduleExact = remember {
+    fun checkCanScheduleExact(): Boolean =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
             am.canScheduleExactAlarms()
         } else true
+
+    var hasNotificationPermission by remember { mutableStateOf(checkNotificationPermission()) }
+    var canScheduleExact by remember { mutableStateOf(checkCanScheduleExact()) }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                hasNotificationPermission = checkNotificationPermission()
+                canScheduleExact = checkCanScheduleExact()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
     }
 
     val timeDisplayString = remember(savedHour, savedMinute) {
-        val suffix = if (savedHour < 12) "AM" else "PM"
-        val displayHour = when {
-            savedHour == 0 -> 12
-            savedHour > 12 -> savedHour - 12
-            else -> savedHour
-        }
-        "$displayHour:${savedMinute.toString().padStart(2, '0')} $suffix"
+        formatTime12Hour(savedHour, savedMinute)
     }
 
     Column(
@@ -181,6 +195,7 @@ fun NotificationPreferencesScreen() {
                                 Toast.makeText(context, "Reminder enabled", Toast.LENGTH_SHORT).show()
                             } else {
                                 SessionReminderScheduler.cancel(context)
+                                ReminderSnoozeScheduler.cancel(context)
                                 Toast.makeText(context, "Reminder disabled", Toast.LENGTH_SHORT).show()
                             }
                         }
@@ -218,6 +233,27 @@ fun NotificationPreferencesScreen() {
 
         // ── Reminder Time ───────────────────────────────────────────────────
         SettingsGroup("Reminder Time") {
+            var showDailyTimePicker by remember { mutableStateOf(false) }
+
+            if (showDailyTimePicker) {
+                ClockTimePickerDialog(
+                    title = "Daily Reminder Time",
+                    initialHour = savedHour,
+                    initialMinute = savedMinute,
+                    is24Hour = false,
+                    onDismiss = { showDailyTimePicker = false },
+                    onConfirm = { hour, minute ->
+                        savedHour = hour
+                        savedMinute = minute
+                        prefs.edit().putInt("reminder_hour", hour).putInt("reminder_minute", minute).apply()
+                        if (reminderEnabled) SessionReminderScheduler.scheduleNext(context)
+                        val updatedTimeStr = formatTime12Hour(hour, minute)
+                        Toast.makeText(context, "Reminder time updated to $updatedTimeStr", Toast.LENGTH_SHORT).show()
+                        showDailyTimePicker = false
+                    }
+                )
+            }
+
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(16.dp),
@@ -234,15 +270,7 @@ fun NotificationPreferencesScreen() {
                     }
                     Spacer(modifier = Modifier.height(12.dp))
                     Button(
-                        onClick = {
-                            TimePickerDialog(context, { _, hour, minute ->
-                                savedHour = hour
-                                savedMinute = minute
-                                prefs.edit().putInt("reminder_hour", hour).putInt("reminder_minute", minute).apply()
-                                if (reminderEnabled) SessionReminderScheduler.scheduleNext(context)
-                                Toast.makeText(context, "Reminder time updated to $timeDisplayString", Toast.LENGTH_SHORT).show()
-                            }, savedHour, savedMinute, false).show()
-                        },
+                        onClick = { showDailyTimePicker = true },
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Icon(Icons.Default.Schedule, contentDescription = null)
@@ -262,6 +290,27 @@ fun NotificationPreferencesScreen() {
                 var selectedDate by remember { mutableStateOf(Calendar.getInstance()) }
                 var dateText by remember { mutableStateOf("") }
                 var timeText by remember { mutableStateOf("") }
+                var showCustomTimePicker by remember { mutableStateOf(false) }
+
+                if (showCustomTimePicker) {
+                    ClockTimePickerDialog(
+                        title = "Custom Reminder Time",
+                        initialHour = selectedDate.get(Calendar.HOUR_OF_DAY),
+                        initialMinute = selectedDate.get(Calendar.MINUTE),
+                        is24Hour = false,
+                        onDismiss = { showCustomTimePicker = false },
+                        onConfirm = { h, min ->
+                            selectedDate = (selectedDate.clone() as Calendar).apply {
+                                set(Calendar.HOUR_OF_DAY, h)
+                                set(Calendar.MINUTE, min)
+                                set(Calendar.SECOND, 0)
+                                set(Calendar.MILLISECOND, 0)
+                            }
+                            timeText = formatTime12Hour(h, min)
+                            showCustomTimePicker = false
+                        }
+                    )
+                }
 
                 AlertDialog(
                     onDismissRequest = { showCustomReminderDialog = false },
@@ -272,11 +321,20 @@ fun NotificationPreferencesScreen() {
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Button(
                                     onClick = {
-                                        val c = Calendar.getInstance()
-                                        DatePickerDialog(context, { _, y, m, d ->
-                                            selectedDate.set(Calendar.YEAR, y); selectedDate.set(Calendar.MONTH, m); selectedDate.set(Calendar.DAY_OF_MONTH, d)
-                                            dateText = "$d/${m + 1}/$y"
-                                        }, c.get(Calendar.YEAR), c.get(Calendar.MONTH), c.get(Calendar.DAY_OF_MONTH)).show()
+                                        DatePickerDialog(
+                                            context,
+                                            { _, y, m, d ->
+                                                selectedDate = (selectedDate.clone() as Calendar).apply {
+                                                    set(Calendar.YEAR, y)
+                                                    set(Calendar.MONTH, m)
+                                                    set(Calendar.DAY_OF_MONTH, d)
+                                                }
+                                                dateText = "$d/${m + 1}/$y"
+                                            },
+                                            selectedDate.get(Calendar.YEAR),
+                                            selectedDate.get(Calendar.MONTH),
+                                            selectedDate.get(Calendar.DAY_OF_MONTH)
+                                        ).show()
                                     },
                                     modifier = Modifier.weight(1f)
                                 ) {
@@ -285,13 +343,7 @@ fun NotificationPreferencesScreen() {
                                     Text(if (dateText.isEmpty()) "Date" else dateText, maxLines = 1)
                                 }
                                 Button(
-                                    onClick = {
-                                        val c = Calendar.getInstance()
-                                        TimePickerDialog(context, { _, h, min ->
-                                            selectedDate.set(Calendar.HOUR_OF_DAY, h); selectedDate.set(Calendar.MINUTE, min); selectedDate.set(Calendar.SECOND, 0)
-                                            timeText = "$h:${min.toString().padStart(2, '0')}"
-                                        }, c.get(Calendar.HOUR_OF_DAY), c.get(Calendar.MINUTE), false).show()
-                                    },
+                                    onClick = { showCustomTimePicker = true },
                                     modifier = Modifier.weight(1f)
                                 ) {
                                     Icon(Icons.Default.AccessTime, null, modifier = Modifier.size(16.dp))
@@ -495,4 +547,14 @@ private fun loadReminders(prefs: android.content.SharedPreferences): List<Schedu
     val json = prefs.getString("reminders", null) ?: return emptyList()
     val type = object : TypeToken<List<ScheduledReminder>>() {}.type
     return Gson().fromJson(json, type)
+}
+
+private fun formatTime12Hour(hour: Int, minute: Int): String {
+    val suffix = if (hour < 12) "AM" else "PM"
+    val displayHour = when {
+        hour == 0 -> 12
+        hour > 12 -> hour - 12
+        else -> hour
+    }
+    return "$displayHour:${minute.toString().padStart(2, '0')} $suffix"
 }

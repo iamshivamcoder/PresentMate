@@ -12,10 +12,20 @@ object SessionReminderScheduler {
 
     const val ACTION_ALARM = "com.example.presentmate.ACTION_SESSION_REMINDER"
     private const val REQUEST_CODE = 4001
+    private const val PREFS_NAME = "session_reminder_prefs"
+    private const val KEY_REMINDER_ENABLED = "reminder_enabled"
+
+    /** Returns whether the daily session reminder is enabled in preferences. */
+    fun isReminderEnabled(context: Context): Boolean {
+        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_REMINDER_ENABLED, true)
+    }
 
     /** Schedules the next Mon-Sat 9:30 AM alarm (skipping Sunday). */
     fun scheduleNext(context: Context) {
-        val prefs = context.getSharedPreferences("session_reminder_prefs", Context.MODE_PRIVATE)
+        if (!isReminderEnabled(context)) return
+
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val hourOfDay = prefs.getInt("reminder_hour", 9)
         val minute = prefs.getInt("reminder_minute", 30)
 
@@ -65,6 +75,8 @@ object SessionReminderScheduler {
 
     /** Call once on app startup to ensure alarm is always set. */
     fun ensureScheduled(context: Context) {
+        if (!isReminderEnabled(context)) return
+
         val intent = Intent(context, SessionReminderReceiver::class.java).apply {
             action = ACTION_ALARM
         }
@@ -92,5 +104,6 @@ object SessionReminderScheduler {
         ) ?: return
         val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
         alarmManager.cancel(pendingIntent)
+        pendingIntent.cancel()
     }
 }

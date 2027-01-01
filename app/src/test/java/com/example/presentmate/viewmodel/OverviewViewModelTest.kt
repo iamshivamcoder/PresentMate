@@ -239,4 +239,26 @@ class OverviewViewModelTest {
         assertEquals(0f, viewModel.uiState.value.stats.totalHours, 0.001f)
         assertEquals("-", viewModel.uiState.value.stats.bestDay)
     }
+
+    @Test
+    fun `streakSnapshot reflects qualifying records in uiState`() = runTest {
+        val refToday = LocalDate.now()
+        val records = (0..2).map { offset ->
+            val d = refToday.minusDays(offset.toLong())
+            AttendanceRecord(
+                id = offset + 1,
+                userId = "test_user",
+                date = d.toEpochMillis(),
+                timeIn = d.toEpochMillis() + 9 * 3_600_000L,
+                timeOut = d.toEpochMillis() + 10 * 3_600_000L
+            )
+        }
+        every { attendanceDao.getAllRecords(any()) } returns flowOf(records)
+
+        val viewModel = OverviewViewModel(attendanceDao, mainDispatcherRule.testDispatcher)
+        advanceUntilIdle()
+
+        assertEquals(3, viewModel.uiState.value.streakSnapshot.currentStreak)
+        assertEquals(50, viewModel.uiState.value.streakSnapshot.totalRewardPoints)
+    }
 }

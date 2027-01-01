@@ -67,4 +67,20 @@ class ThemePreferencesTest {
         verify { editor.apply() }
         assertEquals("light", ThemePreferences.currentThemeState.value)
     }
+
+    @Test
+    fun `setTheme saves vibrant mode and init restores it`() {
+        ThemePreferences.setTheme(context, ThemePreferences.MODE_VIBRANT)
+
+        verify { editor.putString("theme_mode", "vibrant") }
+        verify { editor.apply() }
+        assertEquals("vibrant", ThemePreferences.currentThemeState.value)
+
+        ThemePreferences.currentThemeState.value = ThemePreferences.MODE_SYSTEM
+        every { sharedPreferences.getString("theme_mode", "system") } returns "vibrant"
+
+        ThemePreferences.init(context)
+
+        assertEquals(ThemePreferences.MODE_VIBRANT, ThemePreferences.currentThemeState.value)
+    }
 }

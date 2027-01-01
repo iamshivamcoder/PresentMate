@@ -212,7 +212,7 @@ fun AiActivityPromptDialog(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = editedTime.ifEmpty { "Select Time" },
+                                    text = if (editedTime.isEmpty()) "Select Time" else formatTime12Hour(editedTime),
                                     style = MaterialTheme.typography.bodyLarge,
                                     fontWeight = FontWeight.Medium
                                 )
@@ -234,7 +234,7 @@ fun AiActivityPromptDialog(
                         onDismiss()
                     }
                 },
-                enabled = !uiState.isLoading
+                enabled = !uiState.isLoading && uiState.error == null
             ) {
                 Text("Log Activity")
             }
@@ -246,4 +246,17 @@ fun AiActivityPromptDialog(
         },
         shape = RoundedCornerShape(20.dp)
     )
+}
+
+private fun formatTime12Hour(time24: String): String {
+    val parts = time24.split(":")
+    val hour = parts.getOrNull(0)?.toIntOrNull() ?: return time24
+    val minute = parts.getOrNull(1)?.toIntOrNull() ?: return time24
+    val suffix = if (hour < 12) "AM" else "PM"
+    val displayHour = when {
+        hour == 0 -> 12
+        hour > 12 -> hour - 12
+        else -> hour
+    }
+    return "$displayHour:${minute.toString().padStart(2, '0')} $suffix"
 }
