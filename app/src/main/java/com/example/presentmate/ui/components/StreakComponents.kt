@@ -1,8 +1,14 @@
 package com.example.presentmate.ui.components
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -20,6 +26,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.filled.LocalFireDepartment
+import androidx.compose.material.icons.filled.MonetizationOn
 import androidx.compose.material.icons.rounded.EmojiEvents
 import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.Stars
@@ -36,6 +44,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -43,7 +53,13 @@ import com.example.presentmate.data.StreakSnapshot
 
 internal val StreakFlameStart = Color(0xFFFF6D00)
 internal val StreakFlameEnd = Color(0xFFFFB300)
+internal val StreakAmber = Color(0xFFFF9600)
+internal val StreakOrange = Color(0xFFFF6B00)
+internal val StreakFreezeBlue = Color(0xFF38BDF8)
+internal val StreakFreezeDeep = Color(0xFF0284C7)
 internal val StreakGold = Color(0xFFFFC107)
+internal val CoinGold = Color(0xFFF59E0B)
+internal val CoinGoldDark = Color(0xFFB45309)
 internal val StreakSuccessGreen = Color(0xFF2E7D32)
 
 internal fun formatMinutesCompact(minutes: Long): String {
@@ -54,6 +70,132 @@ internal fun formatMinutesCompact(minutes: Long): String {
         hours > 0L && mins > 0L -> "${hours}h ${mins}m"
         hours > 0L -> "${hours}h"
         else -> "${mins}m"
+    }
+}
+
+private fun formatCoinCountCompact(coins: Int): String {
+    return if (coins >= 10_000) "${coins / 1000}k" else coins.toString()
+}
+
+@Composable
+fun TopBarStreakActions(
+    currentStreak: Int,
+    coinBalance: Int,
+    studiedToday: Boolean,
+    isFrozen: Boolean,
+    onClick: () -> Unit = {},
+    onCoinClick: () -> Unit = onClick,
+    onStreakClick: () -> Unit = onClick,
+    modifier: Modifier = Modifier
+) {
+    val streakBg = when {
+        studiedToday -> StreakAmber.copy(alpha = 0.18f)
+        isFrozen -> StreakFreezeBlue.copy(alpha = 0.18f)
+        else -> Color.Transparent
+    }
+    val streakBorder = when {
+        studiedToday -> BorderStroke(1.2.dp, StreakOrange.copy(alpha = 0.65f))
+        isFrozen -> BorderStroke(1.2.dp, StreakFreezeBlue.copy(alpha = 0.75f))
+        else -> BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    }
+    val streakIconTint = when {
+        studiedToday -> StreakOrange
+        isFrozen -> StreakFreezeBlue
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    val streakTextColor = when {
+        studiedToday || isFrozen -> MaterialTheme.colorScheme.onSurface
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+
+    Row(
+        modifier = modifier.padding(end = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Surface(
+            onClick = onCoinClick,
+            shape = RoundedCornerShape(999.dp),
+            color = CoinGold.copy(alpha = 0.14f),
+            border = BorderStroke(1.dp, CoinGold.copy(alpha = 0.5f)),
+            modifier = Modifier.semantics {
+                contentDescription = "Coins balance: $coinBalance"
+            }
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.MonetizationOn,
+                    contentDescription = null,
+                    tint = CoinGold,
+                    modifier = Modifier.size(16.dp)
+                )
+                AnimatedContent(
+                    targetState = formatCoinCountCompact(coinBalance),
+                    transitionSpec = {
+                        (slideInVertically { it / 2 } + fadeIn(tween(180))) togetherWith
+                            (slideOutVertically { -it / 2 } + fadeOut(tween(140)))
+                    },
+                    label = "coins_roll"
+                ) { coinsText ->
+                    Text(
+                        text = coinsText,
+                        style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
+        }
+
+        Surface(
+            onClick = onStreakClick,
+            shape = RoundedCornerShape(999.dp),
+            color = streakBg,
+            border = streakBorder,
+            modifier = Modifier.semantics {
+                contentDescription = when {
+                    studiedToday -> "$currentStreak day streak active"
+                    isFrozen -> "$currentStreak day streak protected"
+                    else -> "$currentStreak day streak waiting for today"
+                }
+            }
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.LocalFireDepartment,
+                    contentDescription = null,
+                    tint = streakIconTint,
+                    modifier = Modifier.size(16.dp)
+                )
+                AnimatedContent(
+                    targetState = currentStreak,
+                    transitionSpec = {
+                        (slideInVertically { it / 2 } + fadeIn(tween(180))) togetherWith
+                            (slideOutVertically { -it / 2 } + fadeOut(tween(140)))
+                    },
+                    label = "streak_roll"
+                ) { streakCount ->
+                    Text(
+                        text = streakCount.toString(),
+                        style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                        fontWeight = FontWeight.Bold,
+                        color = streakTextColor,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
+        }
     }
 }
 

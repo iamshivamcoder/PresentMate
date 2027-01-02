@@ -56,7 +56,7 @@ class OverviewScreenTest {
         coEvery { attendanceDao.getAllRecordsNonFlow(any()) } returns emptyList()
 
         // When
-        viewModel = OverviewViewModel(attendanceDao)
+        viewModel = OverviewViewModel(attendanceDao, testDispatcher)
         advanceUntilIdle()
 
         // Then
@@ -70,7 +70,7 @@ class OverviewScreenTest {
         coEvery { attendanceDao.getAllRecordsNonFlow(any()) } returns emptyList()
 
         // When
-        viewModel = OverviewViewModel(attendanceDao)
+        viewModel = OverviewViewModel(attendanceDao, testDispatcher)
         advanceUntilIdle()
 
         // Then
@@ -82,7 +82,7 @@ class OverviewScreenTest {
         // Given
         every { attendanceDao.getAllRecords(any()) } returns flowOf(emptyList())
         coEvery { attendanceDao.getAllRecordsNonFlow(any()) } returns emptyList()
-        viewModel = OverviewViewModel(attendanceDao)
+        viewModel = OverviewViewModel(attendanceDao, testDispatcher)
         advanceUntilIdle()
 
         // When
@@ -98,7 +98,7 @@ class OverviewScreenTest {
         // Given
         every { attendanceDao.getAllRecords(any()) } returns flowOf(emptyList())
         coEvery { attendanceDao.getAllRecordsNonFlow(any()) } returns emptyList()
-        viewModel = OverviewViewModel(attendanceDao)
+        viewModel = OverviewViewModel(attendanceDao, testDispatcher)
         advanceUntilIdle()
 
         val newDate = LocalDate.of(2024, 6, 15)

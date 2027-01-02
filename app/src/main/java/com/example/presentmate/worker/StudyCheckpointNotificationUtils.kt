@@ -47,6 +47,9 @@ object StudyCheckpointNotificationUtils {
         topic: String?
     ) {
         // Check permissions
+        if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) {
+            return
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             if (ActivityCompat.checkSelfPermission(
                     context,
@@ -123,7 +126,11 @@ object StudyCheckpointNotificationUtils {
             .addAction(0, "❌ Skipped", skippedPendingIntent)
             .build()
 
-        NotificationManagerCompat.from(context).notify(NOTIFICATION_ID_BASE + logId, notification)
+        try {
+            NotificationManagerCompat.from(context).notify(NOTIFICATION_ID_BASE + logId, notification)
+        } catch (_: SecurityException) {
+            // Permission may have been revoked between check and notify
+        }
     }
     
     fun dismissNotification(context: Context, logId: Int) {

@@ -62,7 +62,7 @@ class SessionReminderReceiver : BroadcastReceiver() {
                     } catch (e: Exception) {
                         Log.e("SessionReminderReceiver", "Failed to process reminder action=${intent.action}", e)
                     } finally {
-                        pendingResult.finish()
+                        pendingResult?.finish()
                     }
                 }
             }
@@ -102,7 +102,7 @@ class SessionReminderReceiver : BroadcastReceiver() {
                     } catch (e: Exception) {
                         Log.e("SessionReminder", "Failed to start session", e)
                     } finally {
-                        pendingResult.finish()
+                        pendingResult?.finish()
                     }
                 }
             }

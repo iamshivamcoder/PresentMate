@@ -22,6 +22,9 @@ interface AttendanceDao {
     @androidx.room.Query("SELECT * FROM attendance_records WHERE userId = :userId ORDER BY date DESC")
     fun getAllRecords(userId: String): Flow<List<AttendanceRecord>>
 
+    @androidx.room.Query("SELECT COUNT(*) FROM attendance_records WHERE userId = :userId")
+    fun getRecordCount(userId: String): Flow<Int>
+
     @androidx.room.Query("SELECT * FROM attendance_records WHERE userId = :userId ORDER BY date DESC")
     fun getAllRecordsNonFlow(userId: String): List<AttendanceRecord>
 

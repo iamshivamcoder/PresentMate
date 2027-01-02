@@ -3,9 +3,12 @@ package com.example.presentmate.ui.screens
 import android.app.PendingIntent
 import android.content.Context
 import android.content.SharedPreferences
+import android.content.pm.PackageManager
+import androidx.core.content.ContextCompat
 import com.example.presentmate.data.GeofencePreferencesRepository
 import com.example.presentmate.geofence.GeofenceManager
 import com.example.presentmate.geofence.GeofenceUtils
+import com.example.presentmate.utils.LocationUtils
 import com.example.presentmate.viewmodel.LocationViewModel
 import io.mockk.MockKAnnotations
 import io.mockk.every
@@ -13,6 +16,7 @@ import io.mockk.impl.annotations.MockK
 import io.mockk.mockk
 import io.mockk.mockkConstructor
 import io.mockk.mockkObject
+import io.mockk.mockkStatic
 import io.mockk.unmockkAll
 import io.mockk.verify
 import kotlinx.coroutines.Dispatchers
@@ -53,6 +57,20 @@ class LocationScreenTest {
         every { sharedPreferences.edit() } returns editor
         every { editor.putBoolean(any(), any()) } returns editor
         every { editor.apply() } returns Unit
+        every { GeofencePreferencesRepository.getGeofencePlaceId(any()) } returns 1
+        every { GeofencePreferencesRepository.getGeofencePlaceName(any()) } returns "Library"
+        every { GeofencePreferencesRepository.getGeofenceLatitudeDouble(any()) } returns 19.0760
+        every { GeofencePreferencesRepository.getGeofenceLongitudeDouble(any()) } returns 72.8777
+        every { GeofencePreferencesRepository.getGeofenceRadius(any()) } returns 200f
+        every { GeofencePreferencesRepository.isInsideGeofence(any()) } returns false
+        every { GeofencePreferencesRepository.getLastTransitionTimeMs(any()) } returns 0L
+        every { GeofencePreferencesRepository.getLastTransitionPlaceName(any()) } returns ""
+
+        mockkObject(LocationUtils)
+        every { LocationUtils.isLocationEnabled(any()) } returns true
+
+        mockkStatic(ContextCompat::class)
+        every { ContextCompat.checkSelfPermission(any(), any()) } returns PackageManager.PERMISSION_GRANTED
 
         mockkObject(GeofenceUtils)
         every { GeofenceUtils.createGeofencePendingIntent(any()) } returns mockk()
@@ -109,6 +127,21 @@ class LocationScreenTest {
         // Then
         assertTrue(viewModel.isTrackingEnabled.value)
         verify { GeofencePreferencesRepository.setGeofenceEnabled(any(), true) }
+    }
+
+    @Test
+    fun `setTrackingEnabled refuses to enable when no place selected`() = runTest(testDispatcher) {
+        every { GeofencePreferencesRepository.isGeofenceEnabled(any()) } returns false
+        every { GeofencePreferencesRepository.getGeofencePlaceId(any()) } returns -1
+        every { GeofencePreferencesRepository.setGeofenceEnabled(any(), any()) } returns Unit
+        viewModel = LocationViewModel(context)
+        advanceUntilIdle()
+
+        viewModel.setTrackingEnabled(true)
+        advanceUntilIdle()
+
+        assertFalse(viewModel.isTrackingEnabled.value)
+        verify(exactly = 0) { GeofencePreferencesRepository.setGeofenceEnabled(any(), true) }
     }
 
     @Test

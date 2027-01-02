@@ -20,12 +20,15 @@ import androidx.compose.ui.unit.dp
 
 
 @Composable
-internal fun InitialLoadingContent() {
+internal fun InitialLoadingContent(
+    message: String = "Loading...",
+    contentDescription: String = message
+) {
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.surface)
-            .semantics { contentDescription = "Loading location picker" },
+            .semantics { this.contentDescription = contentDescription },
         contentAlignment = Alignment.Center
     ) {
         Column(
@@ -38,7 +41,7 @@ internal fun InitialLoadingContent() {
             )
             Spacer(modifier = Modifier.height(16.dp))
             Text(
-                text = "Loading map...",
+                text = message,
                 style = MaterialTheme.typography.bodyLarge,
                 color = MaterialTheme.colorScheme.onSurface
             )

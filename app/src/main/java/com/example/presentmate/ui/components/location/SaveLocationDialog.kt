@@ -6,6 +6,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -22,6 +24,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import com.example.presentmate.R
 
@@ -38,6 +41,8 @@ fun SaveLocationDialog(
     enableGeofencing: Boolean,
     onEnableGeofencingChange: (Boolean) -> Unit,
 ) {
+    val canConfirm = isConfirmEnabled && locationName.isNotBlank()
+
     AlertDialog(
         onDismissRequest = onDismissRequest,
         title = { Text(stringResource(R.string.save_location_dialog_title)) },
@@ -50,6 +55,15 @@ fun SaveLocationDialog(
                     value = locationName,
                     onValueChange = onLocationNameChange,
                     label = { Text(stringResource(R.string.location_name_label)) },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(
+                        onDone = {
+                            if (canConfirm) {
+                                onConfirm(locationName.trim(), geofenceRadius, enableGeofencing)
+                            }
+                        }
+                    ),
                     modifier = Modifier.fillMaxWidth()
                 )
 
@@ -99,11 +113,17 @@ fun SaveLocationDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    onConfirm(locationName, geofenceRadius, enableGeofencing)
+                    onConfirm(locationName.trim(), geofenceRadius, enableGeofencing)
                 },
-                enabled = isConfirmEnabled && locationName.isNotBlank()
+                enabled = canConfirm
             ) {
-                Text(stringResource(R.string.save_and_activate_geofence_button))
+                Text(
+                    text = if (enableGeofencing) {
+                        stringResource(R.string.save_and_activate_geofence_button)
+                    } else {
+                        "Save Location"
+                    }
+                )
             }
         },
         dismissButton = {

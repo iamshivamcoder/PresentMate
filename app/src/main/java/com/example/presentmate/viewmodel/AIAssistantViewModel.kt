@@ -12,6 +12,7 @@ import com.example.presentmate.ai.AIService
 import com.example.presentmate.ai.AIServiceFactory
 import com.example.presentmate.ai.ParsedAttendance
 import com.example.presentmate.db.AttendanceDao
+import com.example.presentmate.db.AttendanceRecord
 import com.example.presentmate.db.ChatMessageEntity
 import com.example.presentmate.db.ChatSession
 import com.example.presentmate.db.ChatSessionDao
@@ -92,19 +93,54 @@ class AIAssistantViewModel @Inject constructor(
     )
     val uiState: StateFlow<AIAssistantUiState> = _uiState.asStateFlow()
 
+    private data class ServiceCacheKey(
+        val platform: AIPlatform,
+        val apiKey: String,
+        val temperature: Float,
+        val maxTokens: Int,
+        val sessionId: String?
+    )
+
     private var isSessionLoading = false
     private var loadSessionJob: Job? = null
     private var activeRequestJob: Job? = null
+    private var cachedServiceKey: ServiceCacheKey? = null
+    private var cachedService: AIService? = null
 
     private val uid: String
         get() = com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.uid ?: "unassigned"
 
+    private fun invalidateCachedService() {
+        cachedServiceKey = null
+        cachedService = null
+    }
+
     private fun getAiService(): AIService? {
         val platform    = AIPreferences.getPlatform(context)
-        val apiKey      = AIPreferences.getApiKey(context)
+        val apiKey      = AIPreferences.getApiKey(context).trim()
         val temperature = AIPreferences.getTemperature(context)
         val maxTokens   = AIPreferences.getMaxTokens(context)
-        return AIServiceFactory.create(platform, apiKey, temperature, maxTokens)
+        val sessionId   = _uiState.value.currentSessionId
+
+        if (apiKey.isBlank()) {
+            invalidateCachedService()
+            return null
+        }
+
+        val key = ServiceCacheKey(platform, apiKey, temperature, maxTokens, sessionId)
+        val existing = cachedService
+        if (existing != null && cachedServiceKey == key) {
+            return existing
+        }
+
+        val created = AIServiceFactory.create(platform, apiKey, temperature, maxTokens)
+        if (created != null) {
+            cachedServiceKey = key
+            cachedService = created
+        } else {
+            invalidateCachedService()
+        }
+        return created
     }
 
     init {
@@ -142,6 +178,7 @@ class AIAssistantViewModel @Inject constructor(
 
     /** Switch the active AI provider and refresh service availability. */
     fun switchPlatform(platform: AIPlatform) {
+        invalidateCachedService()
         AIPreferences.setPlatform(context, platform)
         refreshAiServiceState()
     }
@@ -154,6 +191,7 @@ class AIAssistantViewModel @Inject constructor(
     /** Load an existing session and its messages from DB */
     fun loadSession(sessionId: String) {
         loadSessionJob?.cancel()
+        invalidateCachedService()
         isSessionLoading = true
         val platform = AIPreferences.getPlatform(context)
         val isMissing = getAiService() == null
@@ -193,6 +231,7 @@ class AIAssistantViewModel @Inject constructor(
     fun startNewSession() {
         loadSessionJob?.cancel()
         activeRequestJob?.cancel()
+        invalidateCachedService()
         isSessionLoading = false
         _uiState.update {
             it.copy(
@@ -212,6 +251,7 @@ class AIAssistantViewModel @Inject constructor(
             chatSessionDao.deleteMessagesForSession(sessionId)
             chatSessionDao.deleteSession(sessionId)
             if (_uiState.value.currentSessionId == sessionId) {
+                invalidateCachedService()
                 _uiState.update { it.copy(currentSessionId = null) }
             }
         }
@@ -226,6 +266,7 @@ class AIAssistantViewModel @Inject constructor(
             }
             chatSessionDao.clearAllSessions(userId)
             if (userId == uid) {
+                invalidateCachedService()
                 _uiState.update { it.copy(currentSessionId = null) }
             }
         }
@@ -249,6 +290,9 @@ class AIAssistantViewModel @Inject constructor(
             createdAt = System.currentTimeMillis(),
             lastMessageAt = System.currentTimeMillis()
         ))
+        cachedServiceKey = cachedServiceKey?.let { key ->
+            if (key.sessionId == null) key.copy(sessionId = newId) else key
+        }
         _uiState.update { it.copy(currentSessionId = newId) }
         return newId
     }
@@ -267,9 +311,19 @@ class AIAssistantViewModel @Inject constructor(
     }
 
     fun sendMessage(text: String) {
-        if (_uiState.value.isLoading) return
+        if (_uiState.value.isLoading || text.isBlank()) return
         val service = getAiService()
-        if (text.isBlank() || service == null) return
+        if (service == null) {
+            val platform = AIPreferences.getPlatform(context)
+            _uiState.update {
+                it.copy(
+                    activePlatform = platform,
+                    apiKeyMissing = true,
+                    error = "No API key configured for ${platform.displayName}. Please add your key in AI Settings."
+                )
+            }
+            return
+        }
 
         val userMsg = ChatMessage(content = text, isFromUser = true)
         val loadingMsg = ChatMessage(content = "Thinking...", isFromUser = false, isLoading = true)
@@ -306,7 +360,17 @@ class AIAssistantViewModel @Inject constructor(
     fun sendMessageWithImage(text: String, imageUri: Uri, resolveBitmap: suspend (Uri) -> android.graphics.Bitmap?) {
         if (_uiState.value.isLoading) return
         val service = getAiService()
-        if (service == null) return
+        if (service == null) {
+            val platform = AIPreferences.getPlatform(context)
+            _uiState.update {
+                it.copy(
+                    activePlatform = platform,
+                    apiKeyMissing = true,
+                    error = "No API key configured for ${platform.displayName}. Please add your key in AI Settings."
+                )
+            }
+            return
+        }
         val messageText = text.ifBlank { "Please analyze this attendance sheet" }
         val userMsg = ChatMessage(content = messageText, isFromUser = true, imageUri = imageUri)
         val loadingMsg = ChatMessage(content = "Analyzing image...", isFromUser = false, isLoading = true)
@@ -416,6 +480,82 @@ class AIAssistantViewModel @Inject constructor(
         addMessage(ChatMessage(content = "❌ Operation cancelled. No records were added.", isFromUser = false))
     }
 
+    /**
+     * Persist imported CSV attendance records and post a confirmation summary in chat.
+     */
+    fun importCsvRecords(
+        newRecords: List<AttendanceRecord>,
+        duplicateCount: Int,
+        skippedCount: Int
+    ) {
+        if (newRecords.isEmpty()) {
+            reportCsvImportMessage(
+                text = buildString {
+                    append("📄 No new records were imported.")
+                    if (duplicateCount > 0) {
+                        append(" $duplicateCount duplicate${if (duplicateCount != 1) "s" else ""} skipped.")
+                    }
+                    if (skippedCount > 0) {
+                        append(" $skippedCount malformed row${if (skippedCount != 1) "s" else ""} skipped.")
+                    }
+                }
+            )
+            return
+        }
+
+        viewModelScope.launch {
+            try {
+                val currentUid = uid
+                val recordsToSave = newRecords.map { it.copy(userId = currentUid) }
+                withContext(Dispatchers.IO) {
+                    attendanceDao.insertAll(recordsToSave)
+                }
+                val sessionId = ensureSession("CSV Import")
+                val summary = buildString {
+                    append("✅ Imported **${recordsToSave.size}** attendance record${if (recordsToSave.size != 1) "s" else ""} from CSV.")
+                    if (duplicateCount > 0) {
+                        append("\n• Skipped $duplicateCount duplicate${if (duplicateCount != 1) "s" else ""}")
+                    }
+                    if (skippedCount > 0) {
+                        append("\n• Skipped $skippedCount malformed row${if (skippedCount != 1) "s" else ""}")
+                    }
+                }
+                val msg = ChatMessage(content = summary, isFromUser = false)
+                addMessage(msg)
+                persistMessage(sessionId, msg)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                reportCsvImportMessage(
+                    text = "Failed to save imported CSV records: ${e.message ?: "Unknown error"}",
+                    isError = true
+                )
+            }
+        }
+    }
+
+    /**
+     * Post a CSV import status or error message directly into chat, optionally showing the error banner.
+     */
+    fun reportCsvImportMessage(text: String, isError: Boolean = false) {
+        val formatted = if (isError && !text.startsWith("❌")) "❌ $text" else text
+        if (isError) {
+            _uiState.update { it.copy(error = text) }
+        }
+        val msg = ChatMessage(content = formatted, isFromUser = false)
+        addMessage(msg)
+        viewModelScope.launch {
+            try {
+                val sessionId = ensureSession("CSV Import")
+                persistMessage(sessionId, msg)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Message is already visible in UI state
+            }
+        }
+    }
+
     private fun addMessage(message: ChatMessage) {
         _uiState.update { state -> state.copy(messages = state.messages + message) }
     }
@@ -439,7 +579,7 @@ class AIAssistantViewModel @Inject constructor(
                     } ?: "Ongoing"
                     "${dateStr}: ${timeInStr} - ${timeOutStr}"
                 }
-                "[System Context: Here is the user's latest attendance data for reference:\n$dataStr]\n\nUser Message: $userText"
+                "[System Context: Here is the user's latest attendance data for reference (up to 50 records). Do not invent or hallucinate records outside this list:\n$dataStr]\n\nUser Message: $userText"
             } else {
                 userText
             }

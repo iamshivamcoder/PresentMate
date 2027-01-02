@@ -36,6 +36,8 @@ object SessionReminderNotificationUtils {
     }
 
     fun showSessionReminderNotification(context: Context) {
+        if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             if (ActivityCompat.checkSelfPermission(
                     context, Manifest.permission.POST_NOTIFICATIONS
@@ -80,6 +82,10 @@ object SessionReminderNotificationUtils {
             .addAction(0, "Yess, Starting! ✅", yessPendingIntent)
             .build()
 
-        NotificationManagerCompat.from(context).notify(NOTIFICATION_ID, notification)
+        try {
+            NotificationManagerCompat.from(context).notify(NOTIFICATION_ID, notification)
+        } catch (_: SecurityException) {
+            // Permission may have been revoked between check and notify
+        }
     }
 }

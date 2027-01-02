@@ -261,4 +261,142 @@ class OverviewViewModelTest {
         assertEquals(3, viewModel.uiState.value.streakSnapshot.currentStreak)
         assertEquals(50, viewModel.uiState.value.streakSnapshot.totalRewardPoints)
     }
+
+    @Test
+    fun `timeOfDayDistribution splits multi-hour sessions proportionally across buckets`() {
+        val zone = ZoneId.of("UTC")
+        val day = LocalDate.of(2026, 4, 1) // Wednesday
+        val dateMillis = day.atStartOfDay(zone).toInstant().toEpochMilli()
+
+        val morningToAfternoon = AttendanceRecord(
+            id = 1,
+            userId = "test_user",
+            date = dateMillis,
+            timeIn = day.atTime(11, 0).atZone(zone).toInstant().toEpochMilli(),
+            timeOut = day.atTime(13, 30).atZone(zone).toInstant().toEpochMilli()
+        )
+        val eveningToNight = AttendanceRecord(
+            id = 2,
+            userId = "test_user",
+            date = dateMillis,
+            timeIn = day.atTime(20, 0).atZone(zone).toInstant().toEpochMilli(),
+            timeOut = day.atTime(22, 0).atZone(zone).toInstant().toEpochMilli()
+        )
+        val summary = com.example.presentmate.ui.screens.DailySummary(
+            date = day,
+            totalDurationMillis = (2.5 * 3_600_000L + 2 * 3_600_000L).toLong(),
+            records = listOf(morningToAfternoon, eveningToNight)
+        )
+        val byMonth = mapOf(java.time.YearMonth.from(day) to listOf(summary))
+
+        val distribution = calculateTimeOfDayDistribution(
+            dailySummaries = listOf(summary),
+            summariesByMonth = byMonth,
+            viewType = GraphViewType.MONTHLY,
+            displayDate = day,
+            zoneId = zone
+        )
+
+        assertEquals(4, distribution.size)
+        assertEquals(1.0f, distribution[0], 0.001f) // Morning (11:00-12:00)
+        assertEquals(1.5f, distribution[1], 0.001f) // Afternoon (12:00-13:30)
+        assertEquals(1.0f, distribution[2], 0.001f) // Evening (20:00-21:00)
+        assertEquals(1.0f, distribution[3], 0.001f) // Night (21:00-22:00)
+    }
+
+    @Test
+    fun `averageHours divides by elapsed non-future days instead of full week`() {
+        val weekFields = java.time.temporal.WeekFields.of(java.util.Locale.getDefault())
+        val firstDayOfWeek = LocalDate.of(2026, 4, 6).with(weekFields.dayOfWeek(), 1L)
+        val dayMillis = firstDayOfWeek.toEpochMillis()
+        val sixHourRecord = AttendanceRecord(
+            id = 1,
+            userId = "test_user",
+            date = dayMillis,
+            timeIn = dayMillis + 9 * 3_600_000L,
+            timeOut = dayMillis + 15 * 3_600_000L
+        )
+
+        val graphData = com.example.presentmate.ui.components.calculateGraphData(
+            records = listOf(sixHourRecord),
+            viewType = GraphViewType.WEEKLY,
+            displayDate = firstDayOfWeek,
+            today = firstDayOfWeek
+        )
+        val stats = computeGraphStats(graphData)
+
+        assertEquals(6f, stats.totalHours, 0.001f)
+        assertEquals(6f, stats.averageHours, 0.001f)
+        assertEquals(6, graphData.count { it.isFuture })
+    }
+
+    @Test
+    fun `calculateGraphData yearly aggregates per month and marks future months`() {
+        val jan1 = LocalDate.of(2026, 1, 5)
+        val jan2 = LocalDate.of(2026, 1, 20)
+        val records = listOf(
+            AttendanceRecord(
+                id = 1,
+                userId = "test_user",
+                date = jan1.toEpochMillis(),
+                timeIn = jan1.toEpochMillis() + 9 * 3_600_000L,
+                timeOut = jan1.toEpochMillis() + 12 * 3_600_000L
+            ),
+            AttendanceRecord(
+                id = 2,
+                userId = "test_user",
+                date = jan2.toEpochMillis(),
+                timeIn = jan2.toEpochMillis() + 9 * 3_600_000L,
+                timeOut = jan2.toEpochMillis() + 14 * 3_600_000L
+            )
+        )
+
+        val graphData = com.example.presentmate.ui.components.calculateGraphData(
+            records = records,
+            viewType = GraphViewType.YEARLY,
+            displayDate = jan1,
+            today = LocalDate.of(2026, 3, 15)
+        )
+        val stats = computeGraphStats(graphData)
+
+        assertEquals(12, graphData.size)
+        assertEquals(8f, graphData[0].value, 0.001f)
+        assertTrue(!graphData[0].isFuture)
+        assertTrue(!graphData[2].isFuture)
+        assertTrue(graphData[3].isFuture)
+        assertEquals(8f / 3f, stats.averageHours, 0.001f)
+    }
+
+    @Test
+    fun `uiState exposes summariesByMonth sorted descending and timeOfDayHours`() = runTest {
+        val zone = ZoneId.systemDefault()
+        val marchDay = LocalDate.of(2026, 3, 10)
+        val aprilDay = LocalDate.of(2026, 4, 10)
+        val records = listOf(
+            AttendanceRecord(
+                id = 1,
+                userId = "test_user",
+                date = marchDay.toEpochMillis(),
+                timeIn = marchDay.atTime(9, 0).atZone(zone).toInstant().toEpochMilli(),
+                timeOut = marchDay.atTime(11, 0).atZone(zone).toInstant().toEpochMilli()
+            ),
+            AttendanceRecord(
+                id = 2,
+                userId = "test_user",
+                date = aprilDay.toEpochMillis(),
+                timeIn = aprilDay.atTime(14, 0).atZone(zone).toInstant().toEpochMilli(),
+                timeOut = aprilDay.atTime(16, 0).atZone(zone).toInstant().toEpochMilli()
+            )
+        )
+        every { attendanceDao.getAllRecords(any()) } returns flowOf(records)
+
+        val viewModel = OverviewViewModel(attendanceDao, mainDispatcherRule.testDispatcher)
+        viewModel.onViewTypeChange(GraphViewType.MONTHLY)
+        viewModel.onDateChange(aprilDay)
+        advanceUntilIdle()
+
+        val monthKeys = viewModel.uiState.value.summariesByMonth.keys.toList()
+        assertEquals(listOf(java.time.YearMonth.of(2026, 4), java.time.YearMonth.of(2026, 3)), monthKeys)
+        assertEquals(2f, viewModel.uiState.value.timeOfDayHours[1], 0.001f) // Afternoon
+    }
 }

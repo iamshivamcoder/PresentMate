@@ -63,27 +63,43 @@ class GeofenceBroadcastReceiver : BroadcastReceiver() {
 
         if (geofenceTransition == Geofence.GEOFENCE_TRANSITION_ENTER) {
             Log.d("GeofenceReceiver", "Geofence Entered")
+            val pendingResult = goAsync()
             applicationScope.launch {
                 try {
                     val now = System.currentTimeMillis()
-                    val ongoingSession = attendanceDao.getOngoingSessionFlow((com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.uid ?: "unassigned")).first()
+                    val uid = FirebaseAuth.getInstance().currentUser?.uid ?: "unassigned"
+                    val zone = ZoneId.systemDefault()
+                    val today = LocalDate.now(zone)
+                    val todayStart = today.atStartOfDay(zone).toInstant().toEpochMilli()
+                    val todayEnd = today.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+                    val placeName = runCatching {
+                        GeofencePreferencesRepository.getGeofencePlaceName(context)
+                    }.getOrDefault("Work Location")
+
+                    runCatching {
+                        GeofencePreferencesRepository.setInsideGeofence(context, true)
+                        GeofencePreferencesRepository.setLastTransitionTimeMs(context, now)
+                        GeofencePreferencesRepository.setLastTransitionPlaceName(context, placeName)
+                    }
+
+                    val ongoingSession = attendanceDao.getOngoingSessionFlow(uid).first()
                     if (ongoingSession == null) {
                         attendanceDao.insertRecord(
-                            AttendanceRecord(userId = com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.uid ?: "unassigned", date = now, timeIn = now, timeOut = null)
+                            AttendanceRecord(
+                                userId = uid,
+                                date = todayStart,
+                                timeIn = now,
+                                timeOut = null
+                            )
                         )
                         Log.d("GeofenceReceiver", "Session started via geofence")
-                        val placeName = GeofencePreferencesRepository.getGeofencePlaceName(context)
                         GeofenceNotificationUtils.showGeofenceEnterNotification(context, placeName)
 
                         // Fix #5 — link the new session to the nearest upcoming calendar event
                         try {
                             val db = PresentMateDatabase.getDatabase(context)
-                            val zone = ZoneId.systemDefault()
-                            val today = LocalDate.now(zone)
-                            val todayStart = today.atStartOfDay(zone).toInstant().toEpochMilli()
-                            val todayEnd   = today.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
-                            val todayLogs  = db.studySessionLogDao()
-                                .getLogsForDay(todayStart, todayEnd, (com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.uid ?: "unassigned"))
+                            val todayLogs = db.studySessionLogDao()
+                                .getLogsForDay(todayStart, todayEnd, uid)
                                 .first()
                             val upcoming = todayLogs
                                 .filter { it.status == "PENDING" && it.scheduledStartTime >= now }
@@ -107,29 +123,60 @@ class GeofenceBroadcastReceiver : BroadcastReceiver() {
                         context,
                         "Error starting session: ${e.message}"
                     )
+                } finally {
+                    pendingResult?.finish()
                 }
             }
         } else if (geofenceTransition == Geofence.GEOFENCE_TRANSITION_EXIT) {
             Log.d("GeofenceReceiver", "Geofence Exited")
+            val pendingResult = goAsync()
             applicationScope.launch {
                 try {
-                    val ongoingSession = attendanceDao.getOngoingSessionFlow((com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.uid ?: "unassigned")).first()
+                    val exitTimeMillis = System.currentTimeMillis()
+                    val uid = FirebaseAuth.getInstance().currentUser?.uid ?: "unassigned"
+                    val placeName = runCatching {
+                        GeofencePreferencesRepository.getGeofencePlaceName(context)
+                    }.getOrDefault("Work Location")
+
+                    runCatching {
+                        GeofencePreferencesRepository.setInsideGeofence(context, false)
+                        GeofencePreferencesRepository.setLastTransitionTimeMs(context, exitTimeMillis)
+                        GeofencePreferencesRepository.setLastTransitionPlaceName(context, placeName)
+                    }
+
+                    val ongoingSession = attendanceDao.getOngoingSessionFlow(uid).first()
                     if (ongoingSession != null) {
-                        attendanceDao.updateRecord(
-                            ongoingSession.copy(timeOut = System.currentTimeMillis())
-                        )
-                        Log.d("GeofenceReceiver", "Session ended via geofence")
-                        val placeName = GeofencePreferencesRepository.getGeofencePlaceName(context)
-                        GeofenceNotificationUtils.showGeofenceExitNotification(context, placeName)
+                        val autoEndEnabled = runCatching {
+                            GeofencePreferencesRepository.isAutoEndOnExitEnabled(context)
+                        }.getOrDefault(false)
+
+                        if (autoEndEnabled) {
+                            val safeEndTime = maxOf(exitTimeMillis, ongoingSession.timeIn ?: exitTimeMillis)
+                            attendanceDao.updateRecord(
+                                ongoingSession.copy(timeOut = safeEndTime)
+                            )
+                            Log.d("GeofenceReceiver", "Session auto-ended via geofence")
+                            GeofenceNotificationUtils.showGeofenceExitNotification(context, placeName)
+                        } else {
+                            Log.d("GeofenceReceiver", "Prompting user to confirm geofence exit")
+                            GeofenceNotificationUtils.showGeofenceExitConfirmationNotification(
+                                context = context,
+                                locationName = placeName,
+                                recordId = ongoingSession.id,
+                                exitTimeMillis = exitTimeMillis
+                            )
+                        }
                     } else {
                         Log.d("GeofenceReceiver", "No ongoing session to end")
                     }
                 } catch (e: Exception) {
-                    Log.e("GeofenceReceiver", "Error ending session via geofence", e)
+                    Log.e("GeofenceReceiver", "Error handling geofence exit", e)
                     GeofenceNotificationUtils.showGeofenceErrorNotification(
                         context,
                         "Error ending session: ${e.message}"
                     )
+                } finally {
+                    pendingResult?.finish()
                 }
             }
         } else {
@@ -197,6 +244,15 @@ class GeofenceManager(private val context: Context) {
                 )
                 return
             }
+        }
+
+        if (latitude !in -90.0..90.0 || longitude !in -180.0..180.0 || !radius.isFinite() || radius <= 0f) {
+            Log.w(TAG, "Invalid geofence parameters: lat=$latitude, lon=$longitude, radius=$radius")
+            GeofenceNotificationUtils.showGeofenceErrorNotification(
+                context,
+                "Saved location coordinates or radius are invalid. Please re-select your location."
+            )
+            return
         }
 
         val geofence = Geofence.Builder()

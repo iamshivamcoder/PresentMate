@@ -1,7 +1,6 @@
 package com.example.presentmate
 
 import android.Manifest
-import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
@@ -10,10 +9,17 @@ import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.lifecycleScope
+import com.example.presentmate.geofence.GeofenceNotificationUtils
+import com.example.presentmate.ui.components.AppLaunchAnimation
 import com.example.presentmate.ui.theme.PresentMateTheme
 import com.example.presentmate.worker.CalendarSyncWorker
 import com.example.presentmate.worker.SessionReminderNotificationUtils
@@ -22,26 +28,38 @@ import com.example.presentmate.worker.StepSyncWorker
 import com.example.presentmate.worker.StepWindowScheduler
 import com.example.presentmate.worker.StudyCheckpointNotificationUtils
 import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+
+data class GeofenceExitPrompt(
+    val recordId: Int,
+    val exitTimeMs: Long,
+    val placeName: String
+)
 
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
+
+    private var showLaunchAnimation by mutableStateOf(true)
 
     companion object {
         private const val PREFS_NAME = "presentmate_permissions"
         private const val KEY_PERMISSIONS_REQUESTED = "permissions_requested_v1"
 
         // Shared UI state: set here, read by AppNavigation composable
-        val recapLogId      = mutableStateOf<Int?>(null)   // null = no dialog
-        val isRecapPartial  = mutableStateOf(false)
+        val recapLogId = mutableStateOf<Int?>(null)   // null = no dialog
+        val isRecapPartial = mutableStateOf(false)
         val showReminderDialog = mutableStateOf(false)
         val showStairActivityDialog = mutableStateOf(false)
+        val geofenceExitPrompt = mutableStateOf<GeofenceExitPrompt?>(null)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        showLaunchAnimation = savedInstanceState == null
 
-        // Initialize ThemePreferences
+        // Initialize ThemePreferences synchronously so frame 1 renders in the right theme
         com.example.presentmate.data.ThemePreferences.init(this)
 
         // Handle deep-link intents from notifications
@@ -56,19 +74,32 @@ class MainActivity : ComponentActivity() {
             prefs.edit().putBoolean(KEY_PERMISSIONS_REQUESTED, true).apply()
         }
 
-        // Ensure alarms are always scheduled
-        if (SessionReminderScheduler.isReminderEnabled(this)) {
-            SessionReminderScheduler.ensureScheduled(this)
-        }
-        StepWindowScheduler.ensureScheduled(this)
-        StepSyncWorker.schedulePeriodicSync(this)
-
-        // Fix #7 — seed today's calendar events immediately so check-workers have data
-        CalendarSyncWorker.runImmediateSync(this)
-
         setContent {
             PresentMateTheme {
-                AppNavigation()
+                Box(modifier = Modifier.fillMaxSize()) {
+                    AppNavigation()
+                    if (showLaunchAnimation) {
+                        AppLaunchAnimation(
+                            onFinished = { showLaunchAnimation = false }
+                        )
+                    }
+                }
+            }
+        }
+
+        // Defer non-UI background scheduling until after frame 1 for faster cold start
+        val appContext = applicationContext
+        window.decorView.post {
+            lifecycleScope.launch(Dispatchers.IO) {
+                if (SessionReminderScheduler.isReminderEnabled(appContext)) {
+                    SessionReminderScheduler.ensureScheduled(appContext)
+                }
+                if (StepSyncWorker.isMonitorEnabled(appContext)) {
+                    StepWindowScheduler.ensureScheduled(appContext)
+                    StepSyncWorker.schedulePeriodicSync(appContext)
+                }
+                // Fix #7 — seed today's calendar events immediately so check-workers have data
+                CalendarSyncWorker.runImmediateSync(appContext)
             }
         }
     }
@@ -98,6 +129,24 @@ class MainActivity : ComponentActivity() {
             com.example.presentmate.worker.StepActivityNotificationUtils.ACTION_OPEN_STAIR_ACTIVITY_DIALOG -> {
                 Log.d("MainActivity", "Opening stair activity dialog")
                 showStairActivityDialog.value = true
+            }
+            GeofenceNotificationUtils.ACTION_OPEN_GEOFENCE_EXIT_DIALOG -> {
+                val recordId = intent.getIntExtra(GeofenceNotificationUtils.EXTRA_RECORD_ID, -1)
+                val exitTimeMs = intent.getLongExtra(
+                    GeofenceNotificationUtils.EXTRA_EXIT_TIME_MS,
+                    System.currentTimeMillis()
+                )
+                val placeName = intent.getStringExtra(GeofenceNotificationUtils.EXTRA_PLACE_NAME)
+                    ?.takeIf { it.isNotBlank() }
+                    ?: "your location"
+                if (recordId != -1) {
+                    Log.d("MainActivity", "Opening geofence exit dialog for recordId=$recordId place=$placeName")
+                    geofenceExitPrompt.value = GeofenceExitPrompt(
+                        recordId = recordId,
+                        exitTimeMs = exitTimeMs,
+                        placeName = placeName
+                    )
+                }
             }
             else -> {
                 // Legacy: handle old partial_log_id extras but explicitly check if this intent was meant for it

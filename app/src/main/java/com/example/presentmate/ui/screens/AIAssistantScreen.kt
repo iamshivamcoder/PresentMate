@@ -34,7 +34,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -63,7 +62,9 @@ import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SmartToy
+import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -87,6 +88,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -98,6 +100,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
@@ -117,25 +120,35 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
 import com.example.presentmate.ai.AIPlatform
 import com.example.presentmate.ai.AIPreferences
+import com.example.presentmate.db.AttendanceRecord
+import com.example.presentmate.db.PresentMateDatabase
 import com.example.presentmate.ui.components.MarkdownText
 import com.example.presentmate.ui.theme.LocalIsVibrantTheme
+import com.example.presentmate.utils.DataTransferManager
 import com.example.presentmate.viewmodel.AIAssistantViewModel
 import com.example.presentmate.viewmodel.ChatMessage
 import com.example.presentmate.viewmodel.ConfirmationState
+import com.google.firebase.auth.FirebaseAuth
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AIAssistantScreen(viewModel: AIAssistantViewModel = hiltViewModel(), navController: NavController? = null) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val db = remember(context) { PresentMateDatabase.getDatabase(context) }
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val activePlatform = uiState.activePlatform
     var inputText by remember { mutableStateOf("") }
     var selectedImageUri by remember { mutableStateOf<Uri?>(null) }
     var modelMenuExpanded by remember { mutableStateOf(false) }
     var pendingPlatformSwitch by remember { mutableStateOf<AIPlatform?>(null) }
+    var pendingCsvImport by remember { mutableStateOf<PendingCsvImport?>(null) }
+    var isParsingCsv by remember { mutableStateOf(false) }
     var hasKeyMap by remember {
         mutableStateOf(AIPlatform.entries.associateWith { AIPreferences.hasKeyFor(context, it) })
     }
@@ -171,6 +184,83 @@ fun AIAssistantScreen(viewModel: AIAssistantViewModel = hiltViewModel(), navCont
             }
         }
         selectedImageUri = uri
+    }
+
+    val csvMimeTypes = remember {
+        arrayOf(
+            "text/csv",
+            "text/comma-separated-values",
+            "application/csv",
+            "application/vnd.ms-excel",
+            "text/plain",
+            "*/*"
+        )
+    }
+
+    val csvPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri == null || isParsingCsv) return@rememberLauncherForActivityResult
+        isParsingCsv = true
+        scope.launch {
+            try {
+                val uid = FirebaseAuth.getInstance().currentUser?.uid ?: "unassigned"
+                val parsedResult = withContext(Dispatchers.IO) {
+                    DataTransferManager.importCsvWithDetails(context, uri, uid)
+                }
+                parsedResult.fold(
+                    onSuccess = { parsed ->
+                        val existingRecords = withContext(Dispatchers.IO) {
+                            db.attendanceDao().getAllRecordsNonFlow(uid)
+                        }
+                        val (uniqueRecords, duplicateCount) = DataTransferManager.deduplicateRecords(
+                            incoming = parsed.records,
+                            existing = existingRecords
+                        )
+                        if (uniqueRecords.isEmpty()) {
+                            val infoMessage = buildString {
+                                if (parsed.records.isEmpty()) {
+                                    append("📄 No valid attendance records were found in that CSV file.")
+                                } else {
+                                    append("📄 All $duplicateCount record${if (duplicateCount != 1) "s" else ""} in that CSV already exist (skipped).")
+                                }
+                                if (parsed.skippedRows > 0) {
+                                    append(" ${parsed.skippedRows} malformed row${if (parsed.skippedRows != 1) "s" else ""} skipped.")
+                                }
+                            }
+                            viewModel.reportCsvImportMessage(infoMessage, isError = false)
+                        } else {
+                            pendingCsvImport = PendingCsvImport(
+                                records = uniqueRecords,
+                                duplicateCount = duplicateCount,
+                                skippedCount = parsed.skippedRows
+                            )
+                        }
+                    },
+                    onFailure = { error ->
+                        viewModel.reportCsvImportMessage(
+                            text = error.message ?: "Failed to import CSV file.",
+                            isError = true
+                        )
+                    }
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                viewModel.reportCsvImportMessage(
+                    text = "Failed to import CSV file: ${e.message ?: "Unknown error"}",
+                    isError = true
+                )
+            } finally {
+                isParsingCsv = false
+            }
+        }
+    }
+
+    val launchCsvImport = {
+        if (!isParsingCsv && !uiState.isLoading) {
+            csvPickerLauncher.launch(csvMimeTypes)
+        }
     }
 
     LaunchedEffect(uiState.messages.size) {
@@ -209,6 +299,37 @@ fun AIAssistantScreen(viewModel: AIAssistantViewModel = hiltViewModel(), navCont
                 pendingPlatformSwitch = null
             },
             onDismiss = { pendingPlatformSwitch = null }
+        )
+    }
+
+    // CSV import confirmation dialog
+    pendingCsvImport?.let { pending ->
+        val message = buildString {
+            append("Ready to import ${pending.records.size} new attendance record${if (pending.records.size != 1) "s" else ""}.")
+            if (pending.duplicateCount > 0) {
+                append("\n• ${pending.duplicateCount} duplicate${if (pending.duplicateCount != 1) "s" else ""} will be skipped.")
+            }
+            if (pending.skippedCount > 0) {
+                append("\n• ${pending.skippedCount} malformed row${if (pending.skippedCount != 1) "s" else ""} will be skipped.")
+            }
+        }
+        ConfirmationDialog(
+            title = "Import CSV Records?",
+            message = message,
+            confirmText = "Import ${pending.records.size}",
+            onConfirm = {
+                val payload = pending
+                pendingCsvImport = null
+                viewModel.importCsvRecords(
+                    newRecords = payload.records,
+                    duplicateCount = payload.duplicateCount,
+                    skippedCount = payload.skippedCount
+                )
+            },
+            onDismiss = {
+                pendingCsvImport = null
+                viewModel.reportCsvImportMessage("CSV import cancelled. No records were added.")
+            }
         )
     }
 
@@ -396,6 +517,8 @@ fun AIAssistantScreen(viewModel: AIAssistantViewModel = hiltViewModel(), navCont
                             WelcomeHeroCard(
                                 platformName = activePlatform.displayName,
                                 supportsImages = activePlatform.supportsImages,
+                                isImportingCsv = isParsingCsv,
+                                onImportCsv = launchCsvImport,
                                 onSuggestionClick = { suggestion ->
                                     if (suggestion.requiresImages && !activePlatform.supportsImages) {
                                         Toast.makeText(
@@ -437,6 +560,8 @@ fun AIAssistantScreen(viewModel: AIAssistantViewModel = hiltViewModel(), navCont
                 isLoading = uiState.isLoading,
                 supportsImage = activePlatform.supportsImages,
                 hasImage = selectedImageUri != null,
+                isImportingCsv = isParsingCsv,
+                onImportCsv = launchCsvImport,
                 onAttachImage = {
                     imagePickerLauncher.launch(
                         PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
@@ -562,6 +687,8 @@ data class SuggestionItem(
 private fun WelcomeHeroCard(
     platformName: String,
     supportsImages: Boolean,
+    isImportingCsv: Boolean,
+    onImportCsv: () -> Unit,
     onSuggestionClick: (SuggestionItem) -> Unit
 ) {
     Column(
@@ -715,6 +842,34 @@ private fun WelcomeHeroCard(
                 }
             }
         }
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        AssistChip(
+            onClick = onImportCsv,
+            enabled = !isImportingCsv,
+            label = {
+                Text(
+                    text = if (isImportingCsv) "Reading CSV..." else "Import CSV",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+            },
+            leadingIcon = {
+                if (isImportingCsv) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Default.UploadFile,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+        )
     }
 }
 
@@ -787,6 +942,8 @@ private fun ChatInputBar(
     isLoading: Boolean,
     supportsImage: Boolean,
     hasImage: Boolean,
+    isImportingCsv: Boolean,
+    onImportCsv: () -> Unit,
     onAttachImage: () -> Unit,
     onSend: () -> Unit
 ) {
@@ -845,8 +1002,32 @@ private fun ChatInputBar(
                         modifier = Modifier.size(20.dp)
                     )
                 }
-                Spacer(Modifier.width(4.dp))
             }
+
+            // Import CSV button (works even without an AI API key)
+            IconButton(
+                onClick = onImportCsv,
+                enabled = !isImportingCsv && !isLoading,
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+            ) {
+                if (isImportingCsv) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp
+                    )
+                } else {
+                    Icon(
+                        Icons.Default.UploadFile,
+                        contentDescription = "Import CSV",
+                        tint = if (!isLoading) MaterialTheme.colorScheme.primary
+                               else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f),
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+            Spacer(Modifier.width(4.dp))
 
             // Input field directly placed
             Box(
@@ -1153,7 +1334,7 @@ private fun TypingIndicator() {
         modifier = Modifier.padding(vertical = 4.dp)
     ) {
         repeat(dotCount) { i ->
-            val offsetY by infiniteTransition.animateFloat(
+            val offsetYState = infiniteTransition.animateFloat(
                 initialValue = 0f,
                 targetValue = 0f,
                 animationSpec = infiniteRepeatable(
@@ -1170,7 +1351,7 @@ private fun TypingIndicator() {
             )
             Box(
                 modifier = Modifier
-                    .offset(y = offsetY.dp)
+                    .graphicsLayer { translationY = offsetYState.value.dp.toPx() }
                     .size(7.dp)
                     .clip(CircleShape)
                     .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f))
@@ -1400,3 +1581,9 @@ private fun ConfirmationDialog(
         }
     )
 }
+
+private data class PendingCsvImport(
+    val records: List<AttendanceRecord>,
+    val duplicateCount: Int,
+    val skippedCount: Int
+)

@@ -3,6 +3,7 @@ package com.example.presentmate.geofence
 import android.content.Context
 import android.content.Intent
 import android.util.Log
+import com.example.presentmate.data.GeofencePreferencesRepository
 import com.example.presentmate.db.AttendanceDao
 import com.example.presentmate.db.AttendanceRecord
 import com.example.presentmate.di.GeofenceBroadcastReceiverEntryPoint
@@ -66,11 +67,22 @@ class GeofenceBroadcastReceiverTest {
         }
         every { FirebaseAuth.getInstance() } returns mockAuth
 
+        // Mock GeofencePreferencesRepository
+        mockkObject(GeofencePreferencesRepository)
+        every { GeofencePreferencesRepository.getGeofencePlaceName(any()) } returns "Library"
+        every { GeofencePreferencesRepository.isAutoEndOnExitEnabled(any()) } returns false
+        every { GeofencePreferencesRepository.setInsideGeofence(any(), any()) } just runs
+        every { GeofencePreferencesRepository.setLastTransitionTimeMs(any(), any()) } just runs
+        every { GeofencePreferencesRepository.setLastTransitionPlaceName(any(), any()) } just runs
+
         // Mock GeofenceNotificationUtils to prevent null pointer exceptions
         mockkObject(GeofenceNotificationUtils)
         every { GeofenceNotificationUtils.showGeofenceErrorNotification(any(), any()) } just runs
         every { GeofenceNotificationUtils.showGeofenceEnterNotification(any(), any()) } just runs
         every { GeofenceNotificationUtils.showGeofenceExitNotification(any(), any()) } just runs
+        every {
+            GeofenceNotificationUtils.showGeofenceExitConfirmationNotification(any(), any(), any(), any())
+        } just runs
     }
 
     @After
@@ -82,6 +94,7 @@ class GeofenceBroadcastReceiverTest {
     fun `onReceive with enter transition should start a new session`() = runTest(testDispatcher) {
         every { geofencingEvent.geofenceTransition } returns Geofence.GEOFENCE_TRANSITION_ENTER
         every { geofencingEvent.hasError() } returns false
+        coEvery { attendanceDao.getOngoingSession(any()) } returns null
         coEvery { attendanceDao.getOngoingSessionFlow(any()) } returns flowOf(null)
         coEvery { attendanceDao.insertRecord(any()) } just runs
 
@@ -96,10 +109,35 @@ class GeofenceBroadcastReceiverTest {
     }
 
     @Test
-    fun `onReceive with exit transition should end an ongoing session`() = runTest(testDispatcher) {
+    fun `onReceive with exit transition should send confirmation notification by default`() = runTest(testDispatcher) {
         val ongoingSession = AttendanceRecord(id = 1, date = 1L, timeIn = 1L, timeOut = null)
         every { geofencingEvent.geofenceTransition } returns Geofence.GEOFENCE_TRANSITION_EXIT
         every { geofencingEvent.hasError() } returns false
+        every { GeofencePreferencesRepository.isAutoEndOnExitEnabled(any()) } returns false
+        coEvery { attendanceDao.getOngoingSession(any()) } returns ongoingSession
+        coEvery { attendanceDao.getOngoingSessionFlow(any()) } returns flowOf(ongoingSession)
+        coEvery { attendanceDao.updateRecord(any()) } just runs
+
+        val intent = mockk<Intent>()
+
+        receiver.onReceive(context, intent)
+        advanceUntilIdle()
+
+        coVerify(exactly = 0) {
+            attendanceDao.updateRecord(any<AttendanceRecord>())
+        }
+        verify(exactly = 1) {
+            GeofenceNotificationUtils.showGeofenceExitConfirmationNotification(any(), any(), 1, any())
+        }
+    }
+
+    @Test
+    fun `onReceive with exit transition should end an ongoing session when auto-end is enabled`() = runTest(testDispatcher) {
+        val ongoingSession = AttendanceRecord(id = 1, date = 1L, timeIn = 1L, timeOut = null)
+        every { geofencingEvent.geofenceTransition } returns Geofence.GEOFENCE_TRANSITION_EXIT
+        every { geofencingEvent.hasError() } returns false
+        every { GeofencePreferencesRepository.isAutoEndOnExitEnabled(any()) } returns true
+        coEvery { attendanceDao.getOngoingSession(any()) } returns ongoingSession
         coEvery { attendanceDao.getOngoingSessionFlow(any()) } returns flowOf(ongoingSession)
         coEvery { attendanceDao.updateRecord(any()) } just runs
 

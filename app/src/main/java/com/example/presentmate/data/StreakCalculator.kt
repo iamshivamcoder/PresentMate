@@ -28,7 +28,11 @@ data class StreakSnapshot(
     val milestones: List<StreakMilestone>,
     val nextMilestone: StreakMilestone?,
     val activeStreakDates: Set<LocalDate>,
-    val dailyDurationsMinutes: Map<LocalDate, Long>
+    val dailyDurationsMinutes: Map<LocalDate, Long>,
+    val frozenDates: Set<LocalDate> = emptySet(),
+    val isYesterdayFrozen: Boolean = false,
+    val dailyStudyCoins: Int = 0,
+    val milestoneCoins: Int = 0
 )
 
 /**
@@ -36,6 +40,10 @@ data class StreakSnapshot(
  * and daily duration heatmaps deterministically from [AttendanceRecord] entries.
  */
 object StreakCalculator {
+
+    const val COINS_PER_STUDY_DAY: Int = 10
+    const val STREAK_FREEZE_COST: Int = 200
+    const val MAX_STREAK_FREEZES: Int = 2
 
     private data class MilestoneSpec(
         val targetDays: Int,
@@ -83,7 +91,8 @@ object StreakCalculator {
         records: List<AttendanceRecord>,
         today: LocalDate = LocalDate.now(),
         zoneId: ZoneId = ZoneId.systemDefault(),
-        minDailyMinutes: Int = 1
+        minDailyMinutes: Int = 1,
+        frozenDates: Set<LocalDate> = emptySet()
     ): StreakSnapshot {
         val dailyDurationsMillis = mutableMapOf<LocalDate, Long>()
 
@@ -105,18 +114,32 @@ object StreakCalculator {
             .filterValues { minutes -> minutes >= minDailyMinutes.toLong() }
             .keys
 
+        // Keep only non-future dates where the user did not actually complete a qualifying session
+        val effectiveFrozenDates = frozenDates
+            .filter { it !in qualifyingDates && !it.isAfter(today) }
+            .toSet()
+
         val studiedToday = today in qualifyingDates
-        val anchorDate = when {
-            studiedToday -> today
-            today.minusDays(1) in qualifyingDates -> today.minusDays(1)
-            else -> null
+        val yesterday = today.minusDays(1)
+        val isYesterdayFrozen = yesterday in effectiveFrozenDates
+
+        val anchorDate = if (studiedToday) {
+            today
+        } else {
+            var probe = yesterday
+            while (probe in effectiveFrozenDates) {
+                probe = probe.minusDays(1)
+            }
+            if (probe in qualifyingDates) probe else null
         }
 
         val activeStreakDates = linkedSetOf<LocalDate>()
         if (anchorDate != null) {
             var cursor: LocalDate = anchorDate
-            while (cursor in qualifyingDates) {
-                activeStreakDates.add(cursor)
+            while (cursor in qualifyingDates || cursor in effectiveFrozenDates) {
+                if (cursor in qualifyingDates) {
+                    activeStreakDates.add(cursor)
+                }
                 cursor = cursor.minusDays(1)
             }
         }
@@ -128,7 +151,21 @@ object StreakCalculator {
         var previousDate: LocalDate? = null
         sortedQualifying.forEach { date ->
             val prev = previousDate
-            runLength = if (prev != null && date == prev.plusDays(1)) {
+            val bridgedByFreeze = if (prev != null && date.isAfter(prev.plusDays(1))) {
+                var bridgeCursor = prev.plusDays(1)
+                var allFrozen = true
+                while (bridgeCursor.isBefore(date)) {
+                    if (bridgeCursor !in effectiveFrozenDates) {
+                        allFrozen = false
+                        break
+                    }
+                    bridgeCursor = bridgeCursor.plusDays(1)
+                }
+                allFrozen
+            } else {
+                false
+            }
+            runLength = if (prev != null && (date == prev.plusDays(1) || bridgedByFreeze)) {
                 runLength + 1
             } else {
                 1
@@ -160,18 +197,24 @@ object StreakCalculator {
 
         val totalRewardPoints = milestones.filter { it.isUnlocked }.sumOf { it.rewardPoints }
         val nextMilestone = milestones.firstOrNull { !it.isUnlocked }
+        val totalStudyDays = qualifyingDates.size
+        val dailyStudyCoins = totalStudyDays * COINS_PER_STUDY_DAY
 
         return StreakSnapshot(
             currentStreak = currentStreak,
             longestStreak = longestStreak,
-            totalStudyDays = qualifyingDates.size,
+            totalStudyDays = totalStudyDays,
             totalRewardPoints = totalRewardPoints,
             maxRewardPoints = MAX_REWARD_POINTS,
             studiedToday = studiedToday,
             milestones = milestones,
             nextMilestone = nextMilestone,
             activeStreakDates = activeStreakDates,
-            dailyDurationsMinutes = dailyDurationsMinutes
+            dailyDurationsMinutes = dailyDurationsMinutes,
+            frozenDates = effectiveFrozenDates,
+            isYesterdayFrozen = isYesterdayFrozen,
+            dailyStudyCoins = dailyStudyCoins,
+            milestoneCoins = totalRewardPoints
         )
     }
 }

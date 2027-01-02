@@ -15,7 +15,7 @@ enum class AIPlatform(
 ) {
     GEMINI(
         displayName = "Google Gemini",
-        description = "Powerful multimodal AI by Google. Free tier available.",
+        description = "Latest Gemini Helium / 4 Hydrogen (free tier available) with vision support.",
         apiKeyUrl = "https://aistudio.google.com/app/apikey",
         supportsImages = true
     ),
@@ -91,11 +91,11 @@ object AIPreferences {
 
     /** Get the saved API key for a specific provider (decrypted from secure storage). */
     fun getApiKeyFor(context: Context, platform: AIPlatform): String =
-        securePrefs(context).getString(platformKeySlot(platform), "") ?: ""
+        (securePrefs(context).getString(platformKeySlot(platform), "") ?: "").trim()
 
     /** Save an API key for a specific provider (encrypted in secure storage). */
     fun setApiKeyFor(context: Context, platform: AIPlatform, key: String) =
-        securePrefs(context).edit { putString(platformKeySlot(platform), key) }
+        securePrefs(context).edit { putString(platformKeySlot(platform), key.trim()) }
 
     /** Remove the saved API key for a specific provider. */
     fun removeApiKeyFor(context: Context, platform: AIPlatform) =

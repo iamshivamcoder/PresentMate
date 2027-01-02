@@ -1,5 +1,6 @@
 package com.example.presentmate.ui.components
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -19,11 +20,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.presentmate.db.AttendanceRecord
 import com.example.presentmate.ui.screens.DailySummary
+import com.example.presentmate.ui.theme.LocalIsVibrantTheme
 import com.example.presentmate.utils.DateTimeFormatters
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
@@ -37,12 +43,18 @@ fun DailyAnalysisBottomSheet(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
     val records = remember(summary.records) { summary.records.sortedBy { it.timeIn ?: 0L } }
+    val fullDateFormatter = remember { DateTimeFormatter.ofLocalizedDate(FormatStyle.FULL) }
+    val isVibrant = LocalIsVibrantTheme.current
 
     ModalBottomSheet(
         onDismissRequest = onDismissRequest,
         sheetState = sheetState,
         dragHandle = { BottomSheetDefaults.DragHandle() },
-        containerColor = MaterialTheme.colorScheme.surface
+        containerColor = if (isVibrant) {
+            MaterialTheme.colorScheme.surface.copy(alpha = 0.96f)
+        } else {
+            MaterialTheme.colorScheme.surface
+        }
     ) {
         LazyColumn(
             modifier = Modifier
@@ -51,7 +63,7 @@ fun DailyAnalysisBottomSheet(
             contentPadding = PaddingValues(bottom = 32.dp)
         ) {
             item(key = "header") {
-                HeaderSection(summary = summary)
+                HeaderSection(summary = summary, dateFormatter = fullDateFormatter)
                 Spacer(modifier = Modifier.height(24.dp))
             }
 
@@ -87,6 +99,7 @@ fun DailyAnalysisBottomSheet(
                 ) { index, record ->
                     TimelineSessionItem(
                         record = record,
+                        isFirst = index == 0,
                         isLast = index == records.lastIndex
                     )
                 }
@@ -96,13 +109,17 @@ fun DailyAnalysisBottomSheet(
 }
 
 @Composable
-private fun HeaderSection(summary: DailySummary) {
+private fun HeaderSection(
+    summary: DailySummary,
+    dateFormatter: DateTimeFormatter
+) {
     Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
         Text(
-            text = summary.date.format(DateTimeFormatter.ofLocalizedDate(FormatStyle.FULL)),
+            text = summary.date.format(dateFormatter),
             style = MaterialTheme.typography.titleMedium,
             color = MaterialTheme.colorScheme.primary,
-            fontWeight = FontWeight.SemiBold
+            fontWeight = FontWeight.SemiBold,
+            textAlign = TextAlign.Center
         )
         Spacer(modifier = Modifier.height(8.dp))
         Text(
@@ -173,9 +190,23 @@ private fun QuickStatsSection(records: List<AttendanceRecord>) {
 
 @Composable
 private fun StatCard(icon: ImageVector, label: String, value: String) {
+    val isVibrant = LocalIsVibrantTheme.current
+    val border = if (isVibrant) {
+        BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+    } else {
+        null
+    }
     Card(
         modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)),
+        shape = RoundedCornerShape(16.dp),
+        border = border,
+        colors = CardDefaults.cardColors(
+            containerColor = if (isVibrant) {
+                MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.72f)
+            } else {
+                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+            }
+        ),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
     ) {
         Row(
@@ -199,17 +230,21 @@ private fun StatCard(icon: ImageVector, label: String, value: String) {
                 )
             }
             Spacer(modifier = Modifier.width(12.dp))
-            Column {
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = label,
                     style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     text = value,
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
@@ -219,8 +254,10 @@ private fun StatCard(icon: ImageVector, label: String, value: String) {
 @Composable
 private fun TimelineSessionItem(
     record: AttendanceRecord,
+    isFirst: Boolean,
     isLast: Boolean
 ) {
+    val isVibrant = LocalIsVibrantTheme.current
     val timeFormatter = remember { DateTimeFormatters.timeFormat }
     val timeIn = record.timeIn
     val timeOut = record.timeOut
@@ -230,42 +267,59 @@ private fun TimelineSessionItem(
         timeOut == null -> "Ongoing"
         else -> "Invalid"
     }
+    val lineColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+    val dotColor = MaterialTheme.colorScheme.primary
+    val border = if (isVibrant) {
+        BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+    } else {
+        BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.2f))
+    }
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(IntrinsicSize.Min)
-            .padding(vertical = 8.dp),
-        verticalAlignment = Alignment.Top
-    ) {
-        // Timeline line indicator
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            modifier = Modifier
-                .padding(end = 16.dp, top = 6.dp)
-                .fillMaxHeight()
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(12.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primary)
-            )
-            if (!isLast) {
-                Box(
-                    modifier = Modifier
-                        .width(2.dp)
-                        .weight(1f)
-                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.3f))
+            .drawBehind {
+                val railCenterX = 8.dp.toPx()
+                val dotCenterY = size.height / 2f
+                val dotRadius = 5.dp.toPx()
+                if (!isFirst) {
+                    drawLine(
+                        color = lineColor,
+                        start = Offset(railCenterX, 0f),
+                        end = Offset(railCenterX, (dotCenterY - dotRadius).coerceAtLeast(0f)),
+                        strokeWidth = 2.dp.toPx()
+                    )
+                }
+                if (!isLast) {
+                    drawLine(
+                        color = lineColor,
+                        start = Offset(railCenterX, (dotCenterY + dotRadius).coerceAtMost(size.height)),
+                        end = Offset(railCenterX, size.height),
+                        strokeWidth = 2.dp.toPx()
+                    )
+                }
+                drawCircle(
+                    color = dotColor,
+                    radius = dotRadius,
+                    center = Offset(railCenterX, dotCenterY)
                 )
             }
-        }
-
+            .padding(start = 26.dp, top = 6.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
         // Session Details
         Card(
             modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+            shape = RoundedCornerShape(16.dp),
+            border = border,
+            colors = CardDefaults.cardColors(
+                containerColor = if (isVibrant) {
+                    MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.72f)
+                } else {
+                    MaterialTheme.colorScheme.surface
+                }
+            ),
+            elevation = CardDefaults.cardElevation(defaultElevation = if (isVibrant) 0.dp else 1.dp)
         ) {
             Row(
                 modifier = Modifier
@@ -274,7 +328,7 @@ private fun TimelineSessionItem(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(
                             Icons.Default.PlayArrow,
@@ -285,7 +339,9 @@ private fun TimelineSessionItem(
                         Spacer(modifier = Modifier.width(4.dp))
                         Text(
                             text = timeIn?.let { timeFormatter.format(Date(it)) } ?: "N/A",
-                            style = MaterialTheme.typography.bodyMedium
+                            style = MaterialTheme.typography.bodyMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                     Spacer(modifier = Modifier.height(4.dp))
@@ -299,10 +355,14 @@ private fun TimelineSessionItem(
                         Spacer(modifier = Modifier.width(4.dp))
                         Text(
                             text = timeOut?.let { timeFormatter.format(Date(it)) } ?: "Ongoing",
-                            style = MaterialTheme.typography.bodyMedium
+                            style = MaterialTheme.typography.bodyMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
+
+                Spacer(modifier = Modifier.width(8.dp))
 
                 Box(
                     modifier = Modifier

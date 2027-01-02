@@ -13,6 +13,9 @@ interface SavedPlaceDao {
     suspend fun insert(savedPlace: SavedPlace)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAndReturnId(savedPlace: SavedPlace): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAll(savedPlaces: List<SavedPlace>)
 
     @Delete

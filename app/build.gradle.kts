@@ -32,7 +32,8 @@ android {
     val finalVersionCode = if (isCiBuild) baseVersionCode + ciRunNumber!! else baseVersionCode
     
     val ciCommitSha = System.getenv("GITHUB_SHA")?.take(7)
-    val buildSuffix = if (isCiBuild) ciRunNumber.toString() else "1"
+    val localPatch = project.findProperty("VERSION_PATCH") as? String ?: "1"
+    val buildSuffix = if (isCiBuild) ciRunNumber.toString() else localPatch
     val finalVersionName = "$baseVersionName.$buildSuffix"
 
     defaultConfig {
@@ -222,8 +223,7 @@ dependencies {
     implementation("org.apache.poi:poi:5.4.1")
     implementation("org.apache.poi:poi-scratchpad:5.4.1") // Added for HWPF support
 
-    // Gemini AI SDK
-    implementation("com.google.ai.client.generativeai:generativeai:0.9.0")
+    // Gemini AI now uses direct v1beta REST API in GeminiService.kt (no legacy SDK dependency)
 
     // Debug dependencies
     debugImplementation("androidx.compose.ui:ui-tooling")

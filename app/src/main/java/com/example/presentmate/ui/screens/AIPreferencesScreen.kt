@@ -75,6 +75,7 @@ import com.example.presentmate.ai.AIPlatform
 import com.example.presentmate.ai.AIPreferences
 import com.example.presentmate.ai.AIResponse
 import com.example.presentmate.ai.AIServiceFactory
+import com.example.presentmate.ai.GeminiService
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -95,6 +96,7 @@ fun AIPreferencesScreen() {
     var showKey by remember { mutableStateOf(false) }
     // Fix #15 — key test state: null=untested, true=valid, false=invalid
     var keyTestState by remember { mutableStateOf<Boolean?>(null) }
+    var keyTestMessage by remember { mutableStateOf<String?>(null) }
     var keyTesting by remember { mutableStateOf(false) }
     var keyTestJob by remember { mutableStateOf<Job?>(null) }
     val scope = rememberCoroutineScope()
@@ -134,6 +136,7 @@ fun AIPreferencesScreen() {
                     keyTestJob = null
                     keyTesting = false
                     keyTestState = null
+                    keyTestMessage = null
                     AIPreferences.setPlatform(context, targetPlatform)
                     selectedPlatform = targetPlatform
                     // Load this provider's own key into the field
@@ -200,6 +203,7 @@ fun AIPreferencesScreen() {
                     onValueChange = {
                         apiKey = it
                         keyTestState = null
+                        keyTestMessage = null
                     },
                     modifier = Modifier.fillMaxWidth(),
                     label = { Text("Paste your ${selectedPlatform.displayName} key") },
@@ -268,6 +272,7 @@ fun AIPreferencesScreen() {
                                 keyTestJob = null
                                 keyTesting = false
                                 keyTestState = null
+                                keyTestMessage = null
                                 AIPreferences.removeApiKeyFor(context, selectedPlatform)
                                 apiKey = ""
                                 refreshKeyMap()
@@ -311,24 +316,39 @@ fun AIPreferencesScreen() {
                             val testingPlatform = selectedPlatform
                             keyTesting = true
                             keyTestState = null
+                            keyTestMessage = null
                             keyTestJob = scope.launch {
                                 try {
-                                    val valid = try {
+                                    val result = try {
                                         val svc = AIServiceFactory.create(
                                             platform = testingPlatform,
                                             apiKey = trimmedKey
                                         )
-                                        if (svc == null) false else {
-                                            val result = svc.sendMessage("hi")
-                                            result is AIResponse.Success
+                                        when {
+                                            svc == null -> AIResponse.Error("Invalid or empty API key.")
+                                            svc is GeminiService -> svc.testConnection()
+                                            else -> svc.sendMessage("hi")
                                         }
                                     } catch (e: CancellationException) {
                                         throw e
-                                    } catch (_: Exception) {
-                                        false
+                                    } catch (e: Exception) {
+                                        AIResponse.Error(e.message ?: "Connection test failed.")
                                     }
                                     if (selectedPlatform == testingPlatform) {
-                                        keyTestState = valid
+                                        when (result) {
+                                            is AIResponse.Success -> {
+                                                keyTestState = true
+                                                keyTestMessage = if (testingPlatform == AIPlatform.GEMINI && result.message.isNotBlank()) {
+                                                    result.message
+                                                } else {
+                                                    "Key is valid ✓"
+                                                }
+                                            }
+                                            is AIResponse.Error -> {
+                                                keyTestState = false
+                                                keyTestMessage = result.message
+                                            }
+                                        }
                                     }
                                 } finally {
                                     if (selectedPlatform == testingPlatform) {
@@ -365,6 +385,7 @@ fun AIPreferencesScreen() {
                             AIPreferences.setApiKeyFor(context, selectedPlatform, trimmedKey)
                             apiKey = trimmedKey
                             keyTestState = null
+                            keyTestMessage = null
                             refreshKeyMap()
                             Toast.makeText(
                                 context,
@@ -387,7 +408,7 @@ fun AIPreferencesScreen() {
                 // Inline key test result
                 keyTestState?.let { valid ->
                     Row(
-                        verticalAlignment = Alignment.CenterVertically,
+                        verticalAlignment = Alignment.Top,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
@@ -396,10 +417,12 @@ fun AIPreferencesScreen() {
                             contentDescription = null,
                             tint = if (valid) Color(0xFF4CAF50)
                                    else MaterialTheme.colorScheme.error,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier
+                                .padding(top = 1.dp)
+                                .size(18.dp)
                         )
                         Text(
-                            if (valid) "Key is valid ✓" else "Key rejected — check and retry",
+                            keyTestMessage ?: if (valid) "Key is valid ✓" else "Key rejected — check and retry",
                             style = MaterialTheme.typography.bodySmall,
                             color = if (valid) Color(0xFF4CAF50)
                                     else MaterialTheme.colorScheme.error
@@ -422,12 +445,45 @@ fun AIPreferencesScreen() {
                 modifier = Modifier.padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                val (activeModelName, activeModelNote) = when (selectedPlatform) {
+                    AIPlatform.GEMINI ->
+                        "Gemini Helium" to "Auto-fallback: 4 Hydrogen → 3.8 Flash → 3.5 Flash-Lite"
+                    AIPlatform.OPENROUTER ->
+                        "OpenRouter Free Tier" to "Auto-fallback: LLaMA 3.2 3B → Gemma 2 9B → Mistral 7B"
+                    AIPlatform.GROQ ->
+                        "LLaMA 3.3 70B Versatile" to "Fast inference via Groq"
+                    AIPlatform.COHERE ->
+                        "Command R (08-2024)" to "Chat and reasoning via Cohere v2"
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        "Active Model",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Text(
+                        activeModelName,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        activeModelNote,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
                 // Temperature
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text("Creativity", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium)
                         Text(
-                            "Lower = more focused  •  Higher = more creative",
+                            if (selectedPlatform == AIPlatform.GEMINI) {
+                                "Managed automatically by Gemini"
+                            } else {
+                                "Lower = more focused  •  Higher = more creative"
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -458,6 +514,13 @@ fun AIPreferencesScreen() {
                 // Max tokens
                 Spacer(Modifier.height(4.dp))
                 Text("Max Response Length", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium)
+                if (selectedPlatform == AIPlatform.GEMINI) {
+                    Text(
+                        "Gemini reserves at least 4K tokens so thinking does not truncate replies.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
                 val tokenOptions = listOf(512, 1024, 2048, 4096)
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),

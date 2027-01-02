@@ -33,9 +33,13 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.filled.AcUnit
+import androidx.compose.material.icons.filled.MonetizationOn
 import androidx.compose.material.icons.rounded.CalendarToday
 import androidx.compose.material.icons.rounded.Celebration
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -66,7 +70,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -76,6 +79,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -90,15 +94,23 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.presentmate.data.StreakCalculator
 import com.example.presentmate.data.StreakMilestone
 import com.example.presentmate.data.StreakPreferences
 import com.example.presentmate.data.StreakSnapshot
+import com.example.presentmate.ui.components.CoinGold
+import com.example.presentmate.ui.components.CoinGoldDark
 import com.example.presentmate.ui.components.LegendItem
+import com.example.presentmate.ui.components.StreakAmber
 import com.example.presentmate.ui.components.StreakFlameEnd
 import com.example.presentmate.ui.components.StreakFlameStart
+import com.example.presentmate.ui.components.StreakFreezeBlue
+import com.example.presentmate.ui.components.StreakFreezeDeep
 import com.example.presentmate.ui.components.StreakGold
+import com.example.presentmate.ui.components.StreakOrange
 import com.example.presentmate.ui.components.StreakSuccessGreen
 import com.example.presentmate.ui.components.formatMinutesCompact
+import com.example.presentmate.ui.theme.LocalIsVibrantTheme
 import com.example.presentmate.viewmodel.OverviewViewModel
 import com.google.firebase.auth.FirebaseAuth
 import java.time.LocalDate
@@ -120,7 +132,8 @@ private fun safeCurrentUserId(): String {
 
 @Composable
 fun StreakInsightsScreen(
-    viewModel: OverviewViewModel = hiltViewModel()
+    viewModel: OverviewViewModel = hiltViewModel(),
+    onNavigateToCoins: () -> Unit = {}
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val snapshot = uiState.streakSnapshot
@@ -182,7 +195,12 @@ fun StreakInsightsScreen(
             }
 
             item(key = "hero_streak_card") {
-                HeroStreakCard(snapshot = snapshot)
+                HeroStreakCard(
+                    snapshot = snapshot,
+                    coinBalance = uiState.coinBalance,
+                    streakFreezes = uiState.streakFreezes,
+                    onCoinsClick = onNavigateToCoins
+                )
             }
 
             item(key = "milestone_badges") {
@@ -284,40 +302,57 @@ private fun CelebrationBanner(
 }
 
 @Composable
-private fun HeroStreakCard(snapshot: StreakSnapshot) {
+private fun HeroStreakCard(
+    snapshot: StreakSnapshot,
+    coinBalance: Int,
+    streakFreezes: Int,
+    onCoinsClick: () -> Unit
+) {
     val isActive = snapshot.currentStreak > 0
-    val infiniteTransition = rememberInfiniteTransition(label = "flamePulse")
-    val glowScale by infiniteTransition.animateFloat(
-        initialValue = 0.94f,
-        targetValue = 1.08f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1500, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "glowScale"
-    )
-    val glowAlpha by infiniteTransition.animateFloat(
-        initialValue = 0.18f,
-        targetValue = 0.42f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1500, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "glowAlpha"
-    )
+    val isFrozen = isActive && !snapshot.studiedToday && snapshot.isYesterdayFrozen
+    val accentStart = when {
+        isFrozen -> StreakFreezeBlue
+        isActive -> StreakOrange
+        else -> MaterialTheme.colorScheme.surfaceVariant
+    }
+    val accentEnd = when {
+        isFrozen -> StreakFreezeDeep
+        isActive -> StreakAmber
+        else -> MaterialTheme.colorScheme.surfaceVariant
+    }
+    val labelAccent = when {
+        isFrozen -> StreakFreezeDeep
+        isActive -> StreakOrange
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+
+    val glowBrush = remember(accentStart, accentEnd) {
+        Brush.radialGradient(
+            colors = listOf(
+                accentStart.copy(alpha = 0.55f),
+                accentEnd.copy(alpha = 0.22f),
+                Color.Transparent
+            )
+        )
+    }
 
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(24.dp),
-        border = if (isActive) {
-            BorderStroke(
-                width = 1.dp,
+        border = when {
+            isFrozen -> BorderStroke(
+                width = 1.2.dp,
                 brush = Brush.linearGradient(
-                    listOf(StreakFlameStart.copy(alpha = 0.55f), StreakGold.copy(alpha = 0.35f))
+                    listOf(StreakFreezeBlue.copy(alpha = 0.7f), StreakFreezeDeep.copy(alpha = 0.35f))
                 )
             )
-        } else {
-            BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+            isActive -> BorderStroke(
+                width = 1.dp,
+                brush = Brush.linearGradient(
+                    listOf(StreakOrange.copy(alpha = 0.55f), StreakGold.copy(alpha = 0.35f))
+                )
+            )
+            else -> BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
         },
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
         elevation = CardDefaults.cardElevation(defaultElevation = 4.dp)
@@ -326,15 +361,14 @@ private fun HeroStreakCard(snapshot: StreakSnapshot) {
             modifier = Modifier
                 .fillMaxWidth()
                 .background(
-                    if (isActive) {
-                        Brush.verticalGradient(
-                            colors = listOf(
-                                StreakFlameStart.copy(alpha = 0.12f),
-                                Color.Transparent
-                            )
+                    when {
+                        isFrozen -> Brush.verticalGradient(
+                            colors = listOf(StreakFreezeBlue.copy(alpha = 0.14f), Color.Transparent)
                         )
-                    } else {
-                        Brush.verticalGradient(listOf(Color.Transparent, Color.Transparent))
+                        isActive -> Brush.verticalGradient(
+                            colors = listOf(StreakOrange.copy(alpha = 0.12f), Color.Transparent)
+                        )
+                        else -> Brush.verticalGradient(listOf(Color.Transparent, Color.Transparent))
                     }
                 )
                 .padding(20.dp),
@@ -345,43 +379,47 @@ private fun HeroStreakCard(snapshot: StreakSnapshot) {
                 contentAlignment = Alignment.Center
             ) {
                 if (isActive) {
+                    val infiniteTransition = rememberInfiniteTransition(label = "flamePulse")
+                    val glowScaleState = infiniteTransition.animateFloat(
+                        initialValue = 0.94f,
+                        targetValue = 1.08f,
+                        animationSpec = infiniteRepeatable(
+                            animation = tween(durationMillis = 1500, easing = FastOutSlowInEasing),
+                            repeatMode = RepeatMode.Reverse
+                        ),
+                        label = "glowScale"
+                    )
+                    val glowAlphaState = infiniteTransition.animateFloat(
+                        initialValue = 0.32f,
+                        targetValue = 0.76f,
+                        animationSpec = infiniteRepeatable(
+                            animation = tween(durationMillis = 1500, easing = FastOutSlowInEasing),
+                            repeatMode = RepeatMode.Reverse
+                        ),
+                        label = "glowAlpha"
+                    )
                     Box(
                         modifier = Modifier
                             .size(92.dp)
-                            .scale(glowScale)
+                            .graphicsLayer {
+                                scaleX = glowScaleState.value
+                                scaleY = glowScaleState.value
+                                alpha = glowAlphaState.value
+                            }
                             .clip(CircleShape)
-                            .background(
-                                Brush.radialGradient(
-                                    colors = listOf(
-                                        StreakFlameStart.copy(alpha = glowAlpha),
-                                        StreakFlameEnd.copy(alpha = glowAlpha * 0.4f),
-                                        Color.Transparent
-                                    )
-                                )
-                            )
+                            .background(glowBrush)
                     )
                 }
                 Box(
                     modifier = Modifier
                         .size(68.dp)
                         .clip(CircleShape)
-                        .background(
-                            if (isActive) {
-                                Brush.linearGradient(listOf(StreakFlameStart, StreakFlameEnd))
-                            } else {
-                                Brush.linearGradient(
-                                    listOf(
-                                        MaterialTheme.colorScheme.surfaceVariant,
-                                        MaterialTheme.colorScheme.surfaceVariant
-                                    )
-                                )
-                            }
-                        ),
+                        .background(Brush.linearGradient(listOf(accentStart, accentEnd))),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.LocalFireDepartment,
-                        contentDescription = "Current streak flame",
+                        imageVector = if (isFrozen) Icons.Default.AcUnit else Icons.Rounded.LocalFireDepartment,
+                        contentDescription = if (isFrozen) "Streak protected by freeze" else "Current streak flame",
                         tint = if (isActive) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(40.dp)
                     )
@@ -400,18 +438,25 @@ private fun HeroStreakCard(snapshot: StreakSnapshot) {
                 text = if (snapshot.currentStreak == 1) "day streak" else "days streak",
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
-                color = if (isActive) StreakFlameStart else MaterialTheme.colorScheme.onSurfaceVariant
+                color = labelAccent
             )
 
             Spacer(modifier = Modifier.height(10.dp))
 
             val statusColor = when {
                 snapshot.studiedToday -> StreakSuccessGreen
-                isActive -> StreakFlameStart
+                isFrozen -> StreakFreezeDeep
+                isActive -> StreakOrange
                 else -> MaterialTheme.colorScheme.onSurfaceVariant
+            }
+            val statusIcon = when {
+                snapshot.studiedToday -> Icons.Rounded.CheckCircle
+                isFrozen -> Icons.Default.AcUnit
+                else -> Icons.Rounded.Schedule
             }
             val statusText = when {
                 snapshot.studiedToday -> "Studied today"
+                isFrozen -> "Streak Protected!"
                 isActive -> "Study today to keep your streak alive!"
                 else -> "Start a study session today to ignite your streak"
             }
@@ -426,7 +471,7 @@ private fun HeroStreakCard(snapshot: StreakSnapshot) {
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Icon(
-                        imageVector = if (snapshot.studiedToday) Icons.Rounded.CheckCircle else Icons.Rounded.Schedule,
+                        imageVector = statusIcon,
                         contentDescription = null,
                         tint = statusColor,
                         modifier = Modifier.size(16.dp)
@@ -445,13 +490,13 @@ private fun HeroStreakCard(snapshot: StreakSnapshot) {
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 HeroMetricChip(
                     icon = Icons.Rounded.EmojiEvents,
                     label = "Best Streak",
                     value = "${snapshot.longestStreak}d",
-                    tint = StreakFlameStart,
+                    tint = StreakOrange,
                     modifier = Modifier.weight(1f)
                 )
                 HeroMetricChip(
@@ -462,12 +507,58 @@ private fun HeroStreakCard(snapshot: StreakSnapshot) {
                     modifier = Modifier.weight(1f)
                 )
                 HeroMetricChip(
-                    icon = Icons.Rounded.Stars,
-                    label = "Points",
-                    value = "${snapshot.totalRewardPoints}",
-                    tint = Color(0xFFB28704),
+                    icon = Icons.Default.AcUnit,
+                    label = "Freezes",
+                    value = "$streakFreezes/${StreakCalculator.MAX_STREAK_FREEZES}",
+                    tint = StreakFreezeBlue,
                     modifier = Modifier.weight(1f)
                 )
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            val isVibrant = LocalIsVibrantTheme.current
+            val coinsBannerTextColor = if (isVibrant) StreakGold else CoinGoldDark
+            Surface(
+                onClick = onCoinsClick,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                color = CoinGold.copy(alpha = 0.14f),
+                border = BorderStroke(1.dp, CoinGold.copy(alpha = 0.5f))
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.MonetizationOn,
+                            contentDescription = null,
+                            tint = CoinGold,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Text(
+                            text = "$coinBalance Coins · Open Shop",
+                            style = MaterialTheme.typography.titleSmall.copy(
+                                fontFeatureSettings = "tnum"
+                            ),
+                            fontWeight = FontWeight.Bold,
+                            color = coinsBannerTextColor
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                        contentDescription = "Open Coins & Shop",
+                        tint = coinsBannerTextColor,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
             }
         }
     }
@@ -479,10 +570,13 @@ private fun HeroMetricChip(
     label: String,
     value: String,
     tint: Color,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onClick: (() -> Unit)? = null
 ) {
     Surface(
-        modifier = modifier,
+        modifier = modifier
+            .clip(RoundedCornerShape(14.dp))
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
         shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surface
     ) {
@@ -499,7 +593,7 @@ private fun HeroMetricChip(
             Spacer(modifier = Modifier.height(4.dp))
             Text(
                 text = value,
-                style = MaterialTheme.typography.titleMedium,
+                style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onSurface
             )
@@ -954,9 +1048,11 @@ private fun StreakCalendarCard(
                             val minutes = snapshot.dailyDurationsMinutes[date] ?: 0L
                             val isToday = date == today
                             val isSelected = date == selectedDate
+                            val isFrozenDay = date in snapshot.frozenDates
                             val inActiveStreak = date in snapshot.activeStreakDates
 
                             val cellColor = when {
+                                isFrozenDay -> StreakFreezeBlue.copy(alpha = 0.25f)
                                 minutes <= 0L -> emptyCellColor
                                 minutes < 30L -> heatLight
                                 minutes < 90L -> heatMedium
@@ -966,6 +1062,7 @@ private fun StreakCalendarCard(
 
                             val borderColor = when {
                                 isSelected -> MaterialTheme.colorScheme.primary
+                                isFrozenDay -> StreakFreezeBlue
                                 isToday -> StreakFlameStart
                                 inActiveStreak -> StreakFlameEnd.copy(alpha = 0.8f)
                                 else -> Color.Transparent
@@ -973,12 +1070,14 @@ private fun StreakCalendarCard(
 
                             val borderWidth = when {
                                 isSelected -> 2.dp
+                                isFrozenDay -> 1.5.dp
                                 isToday -> 1.8.dp
                                 inActiveStreak -> 1.dp
                                 else -> 0.dp
                             }
 
                             val textColor = when {
+                                isFrozenDay -> StreakFreezeDeep
                                 minutes >= 90L -> Color.White
                                 else -> MaterialTheme.colorScheme.onSurface
                             }
@@ -1002,9 +1101,20 @@ private fun StreakCalendarCard(
                                 Text(
                                     text = "${date.dayOfMonth}",
                                     style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = if (isToday || isSelected || inActiveStreak) FontWeight.Bold else FontWeight.Normal,
+                                    fontWeight = if (isToday || isSelected || inActiveStreak || isFrozenDay) FontWeight.Bold else FontWeight.Normal,
                                     color = textColor
                                 )
+                                if (isFrozenDay) {
+                                    Icon(
+                                        imageVector = Icons.Default.AcUnit,
+                                        contentDescription = "Frozen day",
+                                        tint = StreakFreezeDeep,
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .padding(2.dp)
+                                            .size(10.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -1016,30 +1126,58 @@ private fun StreakCalendarCard(
             // Heatmap intensity legend
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
+                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = "Less",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                listOf(emptyCellColor, heatLight, heatMedium, heatHigh, heatPeak).forEach { color ->
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
                     Box(
                         modifier = Modifier
                             .size(12.dp)
                             .clip(RoundedCornerShape(3.dp))
-                            .background(color)
+                            .background(StreakFreezeBlue.copy(alpha = 0.25f))
+                            .border(1.dp, StreakFreezeBlue, RoundedCornerShape(3.dp)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.AcUnit,
+                            contentDescription = null,
+                            tint = StreakFreezeDeep,
+                            modifier = Modifier.size(8.dp)
+                        )
+                    }
+                    Text(
+                        text = "Frozen",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = StreakFreezeDeep
                     )
-                    Spacer(modifier = Modifier.width(3.dp))
                 }
-                Spacer(modifier = Modifier.width(3.dp))
-                Text(
-                    text = "More",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = "Less",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    listOf(emptyCellColor, heatLight, heatMedium, heatHigh, heatPeak).forEach { color ->
+                        Box(
+                            modifier = Modifier
+                                .size(12.dp)
+                                .clip(RoundedCornerShape(3.dp))
+                                .background(color)
+                        )
+                        Spacer(modifier = Modifier.width(3.dp))
+                    }
+                    Spacer(modifier = Modifier.width(3.dp))
+                    Text(
+                        text = "More",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
 
             Spacer(modifier = Modifier.height(14.dp))
@@ -1047,6 +1185,7 @@ private fun StreakCalendarCard(
             // Selected date detail card
             val selectedMinutes = snapshot.dailyDurationsMinutes[selectedDate] ?: 0L
             val selectedCounted = selectedMinutes >= 1L
+            val selectedFrozen = selectedDate in snapshot.frozenDates
             val inSelectedStreak = selectedDate in snapshot.activeStreakDates
 
             Surface(
@@ -1071,12 +1210,17 @@ private fun StreakCalendarCard(
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
                             text = when {
+                                selectedFrozen -> "Streak Freeze used — streak protected ❄️"
                                 inSelectedStreak -> "Counted toward active streak"
                                 selectedCounted -> "Qualifying study day"
                                 else -> "No qualifying study session"
                             },
                             style = MaterialTheme.typography.bodySmall,
-                            color = if (selectedCounted) StreakSuccessGreen else MaterialTheme.colorScheme.onSurfaceVariant
+                            color = when {
+                                selectedFrozen -> StreakFreezeDeep
+                                selectedCounted -> StreakSuccessGreen
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                            }
                         )
                     }
 
@@ -1084,19 +1228,40 @@ private fun StreakCalendarCard(
 
                     Surface(
                         shape = RoundedCornerShape(10.dp),
-                        color = if (selectedCounted) {
-                            StreakFlameStart.copy(alpha = 0.14f)
-                        } else {
-                            MaterialTheme.colorScheme.surfaceVariant
+                        color = when {
+                            selectedFrozen -> StreakFreezeBlue.copy(alpha = 0.18f)
+                            selectedCounted -> StreakFlameStart.copy(alpha = 0.14f)
+                            else -> MaterialTheme.colorScheme.surfaceVariant
                         }
                     ) {
-                        Text(
-                            text = formatMinutesCompact(selectedMinutes),
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = if (selectedCounted) StreakFlameStart else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                        )
+                        if (selectedFrozen) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.AcUnit,
+                                    contentDescription = null,
+                                    tint = StreakFreezeDeep,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = "Frozen",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = StreakFreezeDeep
+                                )
+                            }
+                        } else {
+                            Text(
+                                text = formatMinutesCompact(selectedMinutes),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = if (selectedCounted) StreakFlameStart else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
+                        }
                     }
                 }
             }

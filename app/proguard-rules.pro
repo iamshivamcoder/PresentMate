@@ -29,3 +29,7 @@
     public static **[] values();
     public static ** valueOf(java.lang.String);
 }
+
+# Keep osmdroid classes for reflection, tile sources, and overlays
+-keep class org.osmdroid.** { *; }
+-dontwarn org.osmdroid.**

@@ -50,12 +50,12 @@ object StepActivityNotificationUtils {
                 ) != PackageManager.PERMISSION_GRANTED
             ) return false
         }
-        return true
+        return NotificationManagerCompat.from(context).areNotificationsEnabled()
     }
 
     /** Shows "Heading to the library? Start session!" notification (morning window). */
-    fun showGoingOutNotification(context: Context) {
-        if (!hasPermission(context)) return
+    fun showGoingOutNotification(context: Context): Boolean {
+        if (!hasPermission(context)) return false
         createChannel(context)
 
         val startIntent = Intent(context, StepActivityReceiver::class.java).apply {
@@ -81,7 +81,7 @@ object StepActivityNotificationUtils {
         )
 
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setSmallIcon(R.drawable.ic_session)
             .setContentTitle("Heading to the library? 🏛️")
             .setContentText("Stair activity detected — shall I start your session now?")
             .setPriority(NotificationCompat.PRIORITY_HIGH)
@@ -91,12 +91,17 @@ object StepActivityNotificationUtils {
             .addAction(0, "Not now", notNowPending)
             .build()
 
-        NotificationManagerCompat.from(context).notify(NOTIFICATION_ID_GOING_OUT, notification)
+        return try {
+            NotificationManagerCompat.from(context).notify(NOTIFICATION_ID_GOING_OUT, notification)
+            true
+        } catch (e: SecurityException) {
+            false
+        }
     }
 
     /** Shows "Heading home? Mark session done!" notification (evening window). */
-    fun showGoingHomeNotification(context: Context) {
-        if (!hasPermission(context)) return
+    fun showGoingHomeNotification(context: Context): Boolean {
+        if (!hasPermission(context)) return false
         createChannel(context)
 
         val endIntent = Intent(context, StepActivityReceiver::class.java).apply {
@@ -122,7 +127,7 @@ object StepActivityNotificationUtils {
         )
 
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setSmallIcon(R.drawable.ic_session)
             .setContentTitle("Heading home? 🏠")
             .setContentText("Stair activity detected — shall I mark your session as done?")
             .setPriority(NotificationCompat.PRIORITY_HIGH)
@@ -132,7 +137,20 @@ object StepActivityNotificationUtils {
             .addAction(0, "Not now", notNowPending)
             .build()
 
-        NotificationManagerCompat.from(context).notify(NOTIFICATION_ID_GOING_HOME, notification)
+        return try {
+            NotificationManagerCompat.from(context).notify(NOTIFICATION_ID_GOING_HOME, notification)
+            true
+        } catch (e: SecurityException) {
+            false
+        }
+    }
+
+    fun dismissGoingOut(context: Context) {
+        NotificationManagerCompat.from(context).cancel(NOTIFICATION_ID_GOING_OUT)
+    }
+
+    fun dismissGoingHome(context: Context) {
+        NotificationManagerCompat.from(context).cancel(NOTIFICATION_ID_GOING_HOME)
     }
 
     fun dismissAll(context: Context) {

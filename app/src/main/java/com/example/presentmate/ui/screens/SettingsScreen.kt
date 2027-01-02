@@ -4,6 +4,7 @@ import android.content.Context
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -22,14 +23,17 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowForwardIos
 import androidx.compose.material.icons.automirrored.filled.HelpOutline
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.CloudDownload
+import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.FileUpload
-import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.filled.Tune
@@ -47,6 +51,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -58,16 +63,23 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import com.example.presentmate.db.AttendanceRecord
 import com.example.presentmate.db.PresentMateDatabase
+import com.example.presentmate.ui.theme.LocalIsVibrantTheme
+import com.example.presentmate.ui.theme.PresentMateVibrantGradients
+import com.example.presentmate.ui.viewmodel.AuthState
 import com.example.presentmate.utils.DataTransferManager
 import com.google.firebase.auth.FirebaseAuth
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 fun getAppVersion(context: Context): String {
     return try {
@@ -82,6 +94,8 @@ fun getAppVersion(context: Context): String {
 fun ImportConfirmDialog(
     records: List<AttendanceRecord>,
     isImporting: Boolean = false,
+    duplicateCount: Int = 0,
+    skippedRows: Int = 0,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -91,9 +105,25 @@ fun ImportConfirmDialog(
         },
         title = { Text("Confirm Import") },
         text = {
-            Column {
-                Text("Found ${records.size} records to import.")
-                Spacer(modifier = Modifier.height(8.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    "Found ${records.size} new record${if (records.size != 1) "s" else ""} to import."
+                )
+                if (duplicateCount > 0) {
+                    Text(
+                        "$duplicateCount duplicate${if (duplicateCount != 1) "s" else ""} already present (skipped).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                if (skippedRows > 0) {
+                    Text(
+                        "$skippedRows malformed row${if (skippedRows != 1) "s" else ""} skipped.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     "This will add these records to your existing data. Continue?",
                     style = MaterialTheme.typography.bodySmall,
@@ -136,11 +166,12 @@ fun SettingsScreen(
     val context = LocalContext.current
     val database = remember(db, context) { db ?: PresentMateDatabase.getDatabase(context) }
     val scope = rememberCoroutineScope()
+    val isVibrant = LocalIsVibrantTheme.current
 
     val authState by authViewModel.authState.collectAsStateWithLifecycle()
-    var firebaseUser by remember { mutableStateOf(FirebaseAuth.getInstance().currentUser) }
-    DisposableEffect(Unit) {
-        val auth = FirebaseAuth.getInstance()
+    val auth = remember { FirebaseAuth.getInstance() }
+    var firebaseUser by remember { mutableStateOf(auth.currentUser) }
+    DisposableEffect(auth) {
         val listener = FirebaseAuth.AuthStateListener { updatedAuth ->
             firebaseUser = updatedAuth.currentUser
         }
@@ -149,10 +180,8 @@ fun SettingsScreen(
             auth.removeAuthStateListener(listener)
         }
     }
-    val currentUser = remember(authState, firebaseUser) {
-        firebaseUser ?: FirebaseAuth.getInstance().currentUser
-    }
-    val isSignedIn = currentUser != null
+    val currentUser = firebaseUser
+    val isSignedIn = currentUser != null || authState is AuthState.Authenticated
 
     val uid = currentUser?.uid ?: "unassigned"
     val deletedRecordsFlow = remember(database, uid) {
@@ -160,16 +189,19 @@ fun SettingsScreen(
     }
     val deletedRecordsCount by deletedRecordsFlow.collectAsStateWithLifecycle(initialValue = 0)
 
-    val allRecordsFlow = remember(database, uid) {
-        database.attendanceDao().getAllRecords(uid)
+    val recordCountFlow = remember(database, uid) {
+        database.attendanceDao().getRecordCount(uid)
     }
-    val allRecords by allRecordsFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+    val recordCount by recordCountFlow.collectAsStateWithLifecycle(initialValue = 0)
     val appVersion = remember { getAppVersion(context) }
 
     var isExporting by remember { mutableStateOf(false) }
-    var isImporting by remember { mutableStateOf(false) }
+    var isParsingImport by remember { mutableStateOf(false) }
+    var isSavingImport by remember { mutableStateOf(false) }
     var showImportConfirmDialog by remember { mutableStateOf(false) }
     var pendingImportRecords by remember { mutableStateOf<List<AttendanceRecord>>(emptyList()) }
+    var pendingDuplicateCount by remember { mutableIntStateOf(0) }
+    var pendingSkippedRows by remember { mutableIntStateOf(0) }
 
     var isBackingUpToDrive by remember { mutableStateOf(false) }
     var isRestoringFromDrive by remember { mutableStateOf(false) }
@@ -236,22 +268,28 @@ fun SettingsScreen(
         uri?.let {
             isExporting = true
             scope.launch {
-                val records = database.attendanceDao().getAllRecords(
-                    FirebaseAuth.getInstance().currentUser?.uid ?: "unassigned"
-                ).first()
-                when (val result = DataTransferManager.exportToCSV(context, it, records)) {
-                    is DataTransferManager.ExportResult.Success -> {
-                        Toast.makeText(
-                            context,
-                            "Exported ${result.recordCount} records successfully",
-                            Toast.LENGTH_SHORT
-                        ).show()
+                try {
+                    val exportUserId = auth.currentUser?.uid ?: "unassigned"
+                    val records = database.attendanceDao().getAllRecords(exportUserId).first()
+                    when (val result = DataTransferManager.exportToCSV(context, it, records)) {
+                        is DataTransferManager.ExportResult.Success -> {
+                            Toast.makeText(
+                                context,
+                                "Exported ${result.recordCount} records successfully",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                        is DataTransferManager.ExportResult.Error -> {
+                            Toast.makeText(context, result.message, Toast.LENGTH_LONG).show()
+                        }
                     }
-                    is DataTransferManager.ExportResult.Error -> {
-                        Toast.makeText(context, result.message, Toast.LENGTH_LONG).show()
-                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Toast.makeText(context, "Export failed: ${e.message}", Toast.LENGTH_LONG).show()
+                } finally {
+                    isExporting = false
                 }
-                isExporting = false
             }
         }
     }
@@ -261,19 +299,55 @@ fun SettingsScreen(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         uri?.let {
-            isImporting = true
+            if (isParsingImport || isSavingImport) return@let
+            isParsingImport = true
             scope.launch {
-                val currentUserId = FirebaseAuth.getInstance().currentUser?.uid ?: "unassigned"
-                when (val result = DataTransferManager.importFromCSV(context, it, currentUserId)) {
-                    is DataTransferManager.ImportResult.Success -> {
-                        pendingImportRecords = result.records
-                        showImportConfirmDialog = true
-                    }
-                    is DataTransferManager.ImportResult.Error -> {
-                        Toast.makeText(context, result.message, Toast.LENGTH_LONG).show()
-                    }
+                try {
+                    val currentUserId = auth.currentUser?.uid ?: "unassigned"
+                    val parsedResult = DataTransferManager.importCsvWithDetails(context, it, currentUserId)
+                    parsedResult.fold(
+                        onSuccess = { parsed ->
+                            val existingRecords = withContext(Dispatchers.IO) {
+                                database.attendanceDao().getAllRecordsNonFlow(currentUserId)
+                            }
+                            val (uniqueRecords, duplicateCount) = DataTransferManager.deduplicateRecords(
+                                incoming = parsed.records,
+                                existing = existingRecords
+                            )
+                            if (uniqueRecords.isEmpty()) {
+                                val message = buildString {
+                                    if (parsed.records.isEmpty()) {
+                                        append("No valid records found in file")
+                                    } else {
+                                        append("All $duplicateCount record${if (duplicateCount != 1) "s" else ""} already exist (skipped)")
+                                    }
+                                    if (parsed.skippedRows > 0) {
+                                        append(" • ${parsed.skippedRows} malformed row${if (parsed.skippedRows != 1) "s" else ""} skipped")
+                                    }
+                                }
+                                Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+                            } else {
+                                pendingImportRecords = uniqueRecords
+                                pendingDuplicateCount = duplicateCount
+                                pendingSkippedRows = parsed.skippedRows
+                                showImportConfirmDialog = true
+                            }
+                        },
+                        onFailure = { error ->
+                            Toast.makeText(
+                                context,
+                                error.message ?: "Import failed",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Toast.makeText(context, "Import failed: ${e.message}", Toast.LENGTH_LONG).show()
+                } finally {
+                    isParsingImport = false
                 }
-                isImporting = false
             }
         }
     }
@@ -282,21 +356,34 @@ fun SettingsScreen(
     if (showImportConfirmDialog && pendingImportRecords.isNotEmpty()) {
         ImportConfirmDialog(
             records = pendingImportRecords,
-            isImporting = isImporting,
+            isImporting = isSavingImport,
+            duplicateCount = pendingDuplicateCount,
+            skippedRows = pendingSkippedRows,
             onConfirm = {
-                if (isImporting) return@ImportConfirmDialog
-                isImporting = true
-                val recordsToInsert = pendingImportRecords
+                if (isSavingImport) return@ImportConfirmDialog
+                isSavingImport = true
+                val baseRecords = pendingImportRecords
+                val duplicatesSkipped = pendingDuplicateCount
+                val malformedSkipped = pendingSkippedRows
                 scope.launch {
                     try {
+                        val confirmUserId = auth.currentUser?.uid ?: "unassigned"
+                        val recordsToInsert = baseRecords.map { record ->
+                            if (record.userId != confirmUserId) record.copy(userId = confirmUserId) else record
+                        }
                         database.attendanceDao().insertAll(recordsToInsert)
-                        Toast.makeText(
-                            context,
-                            "Imported ${recordsToInsert.size} records",
-                            Toast.LENGTH_SHORT
-                        ).show()
+                        val summary = buildString {
+                            append("Imported ${recordsToInsert.size} record${if (recordsToInsert.size != 1) "s" else ""}")
+                            if (duplicatesSkipped > 0) append(" • $duplicatesSkipped duplicate${if (duplicatesSkipped != 1) "s" else ""} skipped")
+                            if (malformedSkipped > 0) append(" • $malformedSkipped invalid skipped")
+                        }
+                        Toast.makeText(context, summary, Toast.LENGTH_SHORT).show()
                         pendingImportRecords = emptyList()
+                        pendingDuplicateCount = 0
+                        pendingSkippedRows = 0
                         showImportConfirmDialog = false
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: Exception) {
                         Toast.makeText(
                             context,
@@ -304,13 +391,15 @@ fun SettingsScreen(
                             Toast.LENGTH_LONG
                         ).show()
                     } finally {
-                        isImporting = false
+                        isSavingImport = false
                     }
                 }
             },
             onDismiss = {
-                if (!isImporting) {
+                if (!isSavingImport) {
                     pendingImportRecords = emptyList()
+                    pendingDuplicateCount = 0
+                    pendingSkippedRows = 0
                     showImportConfirmDialog = false
                 }
             }
@@ -343,77 +432,105 @@ fun SettingsScreen(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(16.dp),
+            .padding(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 32.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         // Profile Header Card
+        val profileBorder = if (isVibrant) {
+            BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+        } else {
+            null
+        }
         Card(
+            onClick = { navController.navigate("manageProfile") },
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(16.dp),
+            border = profileBorder,
             colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surfaceVariant
-            )
+                containerColor = if (isVibrant) Color.Transparent else MaterialTheme.colorScheme.surfaceVariant
+            ),
+            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
         ) {
             val displayName = currentUser?.displayName ?: "User"
             val email = currentUser?.email ?: "Not signed in"
 
-            Row(
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(20.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .then(
+                        if (isVibrant) Modifier.background(PresentMateVibrantGradients.cardBrush)
+                        else Modifier
+                    )
             ) {
-                // Avatar
-                Box(
+                Row(
                     modifier = Modifier
-                        .size(64.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primaryContainer)
-                        .border(2.dp, MaterialTheme.colorScheme.primary, CircleShape),
-                    contentAlignment = Alignment.Center
+                        .fillMaxWidth()
+                        .padding(20.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Person,
-                        contentDescription = "Avatar",
-                        modifier = Modifier.size(32.dp),
-                        tint = MaterialTheme.colorScheme.onPrimaryContainer
-                    )
-                }
-
-                Spacer(modifier = Modifier.width(16.dp))
-
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = displayName,
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Text(
-                        text = email,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-
-                    Spacer(modifier = Modifier.height(4.dp))
-
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(
-                            modifier = Modifier
-                                .size(8.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    if (isSignedIn) Color(0xFF22C55E)
-                                    else MaterialTheme.colorScheme.outline
-                                )
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = if (isSignedIn) "Online" else "Signed out",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                    // Avatar
+                    Box(
+                        modifier = Modifier
+                            .size(64.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primaryContainer)
+                            .border(2.dp, MaterialTheme.colorScheme.primary, CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Person,
+                            contentDescription = "Avatar",
+                            modifier = Modifier.size(32.dp),
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer
                         )
                     }
+
+                    Spacer(modifier = Modifier.width(16.dp))
+
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = displayName,
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = email,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+
+                        Spacer(modifier = Modifier.height(4.dp))
+
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (isSignedIn) Color(0xFF22C55E)
+                                        else MaterialTheme.colorScheme.outline
+                                    )
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = if (isSignedIn) "Online" else "Signed out",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                        contentDescription = "Manage Profile",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
                 }
             }
         }
@@ -445,34 +562,70 @@ fun SettingsScreen(
             )
             SettingsItem(
                 title = "Export Data",
-                description = if (isExporting) "Exporting..." else "${allRecords.size} records",
+                description = if (isExporting) "Exporting..." else "Export attendance history as CSV",
                 icon = Icons.Filled.FileUpload,
                 onClick = {
                     if (!isExporting) {
                         exportLauncher.launch(DataTransferManager.generateExportFileName())
                     }
                 },
-                trailingContent = if (isExporting) {
-                    { CircularProgressIndicator(modifier = Modifier.size(24.dp)) }
-                } else null
+                trailingContent = {
+                    if (isExporting) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(24.dp),
+                            strokeWidth = 2.dp
+                        )
+                    } else {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "$recordCount",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                contentDescription = "Navigate",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
             )
             SettingsItem(
                 title = "Import Data",
-                description = if (isImporting) "Reading file..." else "Restore from CSV",
+                description = if (isParsingImport) "Reading file..." else "Import attendance records from CSV (skips duplicates)",
                 icon = Icons.Filled.FileDownload,
                 onClick = {
-                    if (!isImporting) {
-                        importLauncher.launch(arrayOf("text/csv", "text/comma-separated-values", "*/*"))
+                    if (!isParsingImport && !isSavingImport) {
+                        importLauncher.launch(
+                            arrayOf(
+                                "text/csv",
+                                "text/comma-separated-values",
+                                "application/csv",
+                                "application/vnd.ms-excel",
+                                "text/plain",
+                                "*/*"
+                            )
+                        )
                     }
                 },
-                trailingContent = if (isImporting) {
-                    { CircularProgressIndicator(modifier = Modifier.size(24.dp)) }
+                trailingContent = if (isParsingImport) {
+                    {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(24.dp),
+                            strokeWidth = 2.dp
+                        )
+                    }
                 } else null
             )
             SettingsItem(
                 title = "Backup to Google Drive",
                 description = if (isBackingUpToDrive) "Backing up..." else "Save data to Drive appData",
-                icon = Icons.Filled.FileUpload,
+                icon = Icons.Filled.CloudUpload,
                 onClick = {
                     if (!isBackingUpToDrive) {
                         pendingDriveAction = { performDriveBackup() }
@@ -480,20 +633,30 @@ fun SettingsScreen(
                     }
                 },
                 trailingContent = if (isBackingUpToDrive) {
-                    { CircularProgressIndicator(modifier = Modifier.size(24.dp)) }
+                    {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(24.dp),
+                            strokeWidth = 2.dp
+                        )
+                    }
                 } else null
             )
             SettingsItem(
                 title = "Restore from Google Drive",
                 description = if (isRestoringFromDrive) "Restoring..." else "Merge cloud data to device",
-                icon = Icons.Filled.FileDownload,
+                icon = Icons.Filled.CloudDownload,
                 onClick = {
                     if (!isRestoringFromDrive) {
                         showRestoreConfirm = true
                     }
                 },
                 trailingContent = if (isRestoringFromDrive) {
-                    { CircularProgressIndicator(modifier = Modifier.size(24.dp)) }
+                    {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(24.dp),
+                            strokeWidth = 2.dp
+                        )
+                    }
                 } else null
             )
         }
@@ -518,11 +681,11 @@ fun SettingsScreen(
 
         SettingsGroup("Account") {
             SettingsItem(
-                title = if (authState is com.example.presentmate.ui.viewmodel.AuthState.Authenticated) "Sign Out" else "Sign In",
+                title = if (isSignedIn) "Sign Out" else "Sign In",
                 description = "Manage your Google account session",
                 icon = Icons.Default.Verified,
                 onClick = {
-                    if (authState is com.example.presentmate.ui.viewmodel.AuthState.Authenticated) {
+                    if (isSignedIn) {
                         authViewModel.signOut()
                         navController.navigate("login") {
                             popUpTo(0) { inclusive = true }
@@ -538,7 +701,7 @@ fun SettingsScreen(
             SettingsItem(
                 title = "App Version",
                 description = "v$appVersion — Tap to see what's new",
-                icon = Icons.Filled.Info,
+                icon = Icons.Filled.History,
                 onClick = { navController.navigate("changelog") }
             )
         }
@@ -565,7 +728,7 @@ fun SettingsScreen(
             SettingsItem(
                 title = "About Developer",
                 description = "Learn more about the creator",
-                icon = Icons.Filled.Info,
+                icon = Icons.Filled.Code,
                 onClick = { navController.navigate("aboutDeveloper") }
             )
         }
@@ -580,7 +743,7 @@ fun SettingsGroup(title: String, content: @Composable () -> Unit) {
             style = MaterialTheme.typography.titleSmall,
             color = MaterialTheme.colorScheme.primary,
             fontWeight = FontWeight.Bold,
-            modifier = Modifier.padding(start = 16.dp, top = 8.dp, bottom = 8.dp)
+            modifier = Modifier.padding(start = 16.dp, top = 8.dp, bottom = 4.dp)
         )
         content()
     }
@@ -596,12 +759,23 @@ fun SettingsItem(
     showArrow: Boolean = true,
     trailingContent: @Composable (() -> Unit)? = null
 ) {
+    val isVibrant = LocalIsVibrantTheme.current
+    val itemBorder = if (isVibrant) {
+        BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+    } else {
+        null
+    }
     Card(
         onClick = onClick,
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
+        border = itemBorder,
         colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainer
+            containerColor = if (isVibrant) {
+                MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.75f)
+            } else {
+                MaterialTheme.colorScheme.surfaceContainer
+            }
         ),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
     ) {
@@ -620,7 +794,9 @@ fun SettingsItem(
                 Text(
                     text = title,
                     style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Medium
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     text = description,
@@ -631,7 +807,12 @@ fun SettingsItem(
             if (trailingContent != null) {
                 trailingContent()
             } else if (showArrow) {
-                Icon(Icons.AutoMirrored.Filled.ArrowForwardIos, contentDescription = "Navigate")
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                    contentDescription = "Navigate",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp)
+                )
             }
         }
     }

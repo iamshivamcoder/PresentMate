@@ -30,6 +30,7 @@ class CheckpointActionReceiver : BroadcastReceiver() {
         // Dismiss notification immediately
         StudyCheckpointNotificationUtils.dismissNotification(context, logId)
 
+        val pendingResult = goAsync()
         scope.launch {
             try {
                 val log = studySessionLogDao.getById(logId, (com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.uid ?: "unassigned"))
@@ -70,6 +71,8 @@ class CheckpointActionReceiver : BroadcastReceiver() {
                 }
             } catch (e: Exception) {
                 Log.e("CheckpointActionReceiver", "Error processing action: ${e.message}", e)
+            } finally {
+                pendingResult?.finish()
             }
         }
     }

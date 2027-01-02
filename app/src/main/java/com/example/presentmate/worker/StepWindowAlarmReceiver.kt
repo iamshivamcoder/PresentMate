@@ -3,7 +3,6 @@ package com.example.presentmate.worker
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.os.Build
 import android.util.Log
 import com.example.presentmate.services.StepActivityService
 
@@ -18,25 +17,31 @@ class StepWindowAlarmReceiver : BroadcastReceiver() {
         val action = intent?.action ?: return
         Log.d("StepWindowAlarmReceiver", "Received: $action")
 
+        val monitorEnabled = StepSyncWorker.isMonitorEnabled(context)
+
         when (action) {
             StepWindowScheduler.ACTION_START_MORNING,
             StepWindowScheduler.ACTION_START_EVENING -> {
-                val serviceIntent = Intent(context, StepActivityService::class.java).apply {
-                    this.action = action
-                }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    context.startForegroundService(serviceIntent)
+                if (monitorEnabled) {
+                    StepActivityService.start(context, action)
                 } else {
-                    context.startService(serviceIntent)
+                    Log.d("StepWindowAlarmReceiver", "Activity monitor disabled — skipping start")
+                    StepActivityService.stop(context)
+                    StepWindowScheduler.cancel(context)
                 }
             }
             StepWindowScheduler.ACTION_STOP_MORNING,
             StepWindowScheduler.ACTION_STOP_EVENING -> {
-                context.stopService(Intent(context, StepActivityService::class.java))
+                StepActivityService.stop(context)
+                if (!monitorEnabled) {
+                    StepWindowScheduler.cancel(context)
+                }
             }
         }
 
-        // Re-schedule the same alarm for tomorrow
-        StepWindowScheduler.ensureScheduled(context)
+        // Re-schedule the same alarm for tomorrow only if monitor is enabled
+        if (monitorEnabled) {
+            StepWindowScheduler.ensureScheduled(context)
+        }
     }
 }

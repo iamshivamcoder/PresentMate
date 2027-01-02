@@ -12,7 +12,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.util.Calendar
 
 /**
@@ -22,21 +21,33 @@ class StepActivityReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent?) {
         val action = intent?.action ?: return
+        val appContext = context.applicationContext
         Log.d("StepActivityReceiver", "Received action: $action")
 
         when (action) {
-            StepActivityNotificationUtils.ACTION_STEP_YES_START -> startSession(context)
-            StepActivityNotificationUtils.ACTION_STEP_YES_END   -> endSession(context)
-            StepActivityNotificationUtils.ACTION_STEP_NOT_NOW   -> { /* user dismissed — do nothing */ }
+            StepActivityNotificationUtils.ACTION_STEP_YES_START -> {
+                StepActivityNotificationUtils.dismissGoingOut(appContext)
+                ReminderSnoozeScheduler.cancel(appContext)
+                startSession(appContext)
+            }
+            StepActivityNotificationUtils.ACTION_STEP_YES_END -> {
+                StepActivityNotificationUtils.dismissGoingHome(appContext)
+                endSession(appContext)
+            }
+            StepActivityNotificationUtils.ACTION_STEP_NOT_NOW -> {
+                StepActivityNotificationUtils.dismissAll(appContext)
+            }
         }
     }
 
     private fun startSession(context: Context) {
+        val pendingResult = goAsync()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         scope.launch {
             try {
                 val db = PresentMateDatabase.getDatabase(context)
-                val ongoing = withContext(Dispatchers.IO) { db.attendanceDao().getOngoingSession((com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.uid ?: "unassigned")) }
+                val uid = FirebaseAuth.getInstance().currentUser?.uid ?: "unassigned"
+                val ongoing = db.attendanceDao().getOngoingSession(uid)
                 if (ongoing == null) {
                     val now = System.currentTimeMillis()
                     val todayMidnight = Calendar.getInstance().apply {
@@ -45,7 +56,7 @@ class StepActivityReceiver : BroadcastReceiver() {
                         set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
                     }.timeInMillis
                     db.attendanceDao().insertRecord(
-                        AttendanceRecord(userId = com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.uid ?: "unassigned", date = todayMidnight, timeIn = now, timeOut = null)
+                        AttendanceRecord(userId = uid, date = todayMidnight, timeIn = now, timeOut = null)
                     )
                     Log.d("StepActivityReceiver", "Session started via step detection")
                 } else {
@@ -53,23 +64,30 @@ class StepActivityReceiver : BroadcastReceiver() {
                 }
             } catch (e: Exception) {
                 Log.e("StepActivityReceiver", "Failed to start session", e)
+            } finally {
+                pendingResult?.finish()
             }
         }
     }
 
     private fun endSession(context: Context) {
+        val pendingResult = goAsync()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         scope.launch {
             try {
                 val db = PresentMateDatabase.getDatabase(context)
-                val ongoing = withContext(Dispatchers.IO) { db.attendanceDao().getOngoingSession((com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.uid ?: "unassigned")) }
+                val uid = FirebaseAuth.getInstance().currentUser?.uid ?: "unassigned"
+                val ongoing = db.attendanceDao().getOngoingSession(uid)
                 if (ongoing != null) {
                     val now = System.currentTimeMillis()
-                    db.attendanceDao().updateRecord(ongoing.copy(timeOut = now))
+                    val safeEndTime = maxOf(now, ongoing.timeIn ?: now)
+                    db.attendanceDao().updateRecord(ongoing.copy(timeOut = safeEndTime))
                     Log.d("StepActivityReceiver", "Session ended via step detection")
                 }
             } catch (e: Exception) {
                 Log.e("StepActivityReceiver", "Failed to end session", e)
+            } finally {
+                pendingResult?.finish()
             }
         }
     }

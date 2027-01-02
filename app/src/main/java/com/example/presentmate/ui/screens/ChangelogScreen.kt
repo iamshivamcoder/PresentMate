@@ -38,9 +38,52 @@ data class ChangelogEntry(
 
 private val changelog = listOf(
     ChangelogEntry(
+        version = "2.2.0.4",
+        date = "02 Jan 2027",
+        isLatest = true,
+        changes = listOf(
+            "🗺️ Switched Location map tiles to CartoDB (Light Voyager / Dark Matter) for reliable crisp rendering across themes",
+            "🪙 Split Coins & Shop into its own dedicated screen with balance hero, Streak Freeze shop, recharge codes, and earn guide",
+            "🔥 Focused Streak Insights screen on your flame, milestones, calendar, and interactive trends with direct shop link",
+            "📅 Made Home attendance history collapsible by month (collapsed by default) with session count, total hours, and live badge",
+            "📥 Added quick CSV import button directly inside AI Chat",
+            "🤖 Improved Gemini Helium / Gemini 4 Hydrogen reliability and model fallback handling",
+            "✨ Added smooth cold-launch PresentMate opening animation with zero white flash",
+            "✅ Added 30+ new unit tests covering notifications, activity verification, location, and Gemini API flows"
+        )
+    ),
+    ChangelogEntry(
+        version = "2.2.0.3",
+        date = "02 Jan 2027",
+        isLatest = false,
+        changes = listOf(
+            "📍 Smart geofence exit confirmation dialog — choose when a session ends right from the notification",
+            "🐸 Upgraded Home animations — smoother arc-leaping frog timer, pulsing active pad, animated river bar, and idle motivational hero card",
+            "📋 True virtualized attendance timeline with capped rails, pulsing ongoing dot, 12h/24h time support, and compact action menus",
+            "🧭 Redesigned sidebar drawer with profile header, NAVIGATE & ACCOUNT sections (Profile, Changelog, Streak Insights, Help), and version footer",
+            "⚡ Snappier screen transitions across tabs and detail views plus faster cold startup",
+            "📊 Streamlined Overview screen and animated streak/coin top-bar badges",
+            "🚀 App-wide smoothness fixes — eliminated per-frame blurs, allocations, layout offsets, and background polling loops",
+            "👤 Profile screen edge-to-edge fix with real save feedback and reactive account updates",
+            "♻️ Polished Recycle Bin and collapsible cards with haptics and Vibrant theme styling",
+            "🔤 Added missing Space Grotesk display typography scales and polished shared UI controls"
+        )
+    ),
+    ChangelogEntry(
+        version = "2.2.0.2",
+        date = "02 Jan 2027",
+        isLatest = false,
+        changes = listOf(
+            "🤖 Fixed AI Chat and upgraded Gemini to latest Gemini 4 Hydrogen with automatic model fallback",
+            "🔥 Moved Streak shortcut to a live top-right button on the Home screen",
+            "🪙 Added Duolingo-style Coins, Streak Freezes (auto-protect missed days), and Recharge Code redemption",
+            "👣 Replaced hardcoded Activity meters with live step sensor meters, permissions, and working notifications"
+        )
+    ),
+    ChangelogEntry(
         version = "2.2",
         date = "09 Aug 2026",
-        isLatest = true,
+        isLatest = false,
         changes = listOf(
             "🔥 Study Streak feature: Build consistency with automated streak tracking based on your attendance",
             "🏆 Milestone badges: Unlock new achievement badges for 3, 7, 14, 21, and 30 day streaks",
@@ -179,9 +222,13 @@ private val changelog = listOf(
 @Composable
 fun ChangelogScreen() {
     LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(16.dp),
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(
+            start = 16.dp,
+            end = 16.dp,
+            top = 16.dp,
+            bottom = 24.dp
+        ),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         item {

@@ -6,7 +6,6 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.util.Log
-import com.example.presentmate.services.StepActivityService
 import java.util.Calendar
 
 /**
@@ -36,6 +35,7 @@ object StepWindowScheduler {
 
     /** Schedule all four daily window alarms (idempotent). */
     fun ensureScheduled(context: Context) {
+        if (!StepSyncWorker.isMonitorEnabled(context)) return
         val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
         for ((time, action) in windows) {
             val (hour, minute, requestCode) = time
@@ -56,6 +56,7 @@ object StepWindowScheduler {
                 PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
             ) ?: return@forEach
             alarmManager.cancel(pi)
+            pi.cancel()
         }
     }
 
@@ -81,7 +82,12 @@ object StepWindowScheduler {
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             if (alarmManager.canScheduleExactAlarms()) {
-                alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, cal.timeInMillis, pi)
+                try {
+                    alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, cal.timeInMillis, pi)
+                } catch (e: SecurityException) {
+                    Log.w("StepWindowScheduler", "Exact alarm permission revoked; falling back to inexact", e)
+                    alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, cal.timeInMillis, pi)
+                }
             } else {
                 alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, cal.timeInMillis, pi)
             }

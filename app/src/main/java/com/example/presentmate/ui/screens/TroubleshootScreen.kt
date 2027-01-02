@@ -37,12 +37,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.navigation.NavHostController
 import com.google.android.gms.common.ConnectionResult
 import com.google.android.gms.common.GoogleApiAvailability
@@ -55,7 +56,7 @@ fun TroubleshootScreen(navController: NavHostController) {
     val lifecycleOwner = LocalLifecycleOwner.current
 
     // Trigger state to force re-evaluation of checks when screen resumes
-    var refreshTrigger by remember { mutableStateOf(0) }
+    var refreshTrigger by remember { mutableIntStateOf(0) }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -69,21 +70,22 @@ fun TroubleshootScreen(navController: NavHostController) {
         }
     }
 
-    // Auto-refresh every few seconds just in case
-    LaunchedEffect(Unit) {
-        while (true) {
-            delay(3000)
-            refreshTrigger++
+    // Auto-refresh every few seconds only while the screen is visible (STARTED)
+    LaunchedEffect(lifecycleOwner) {
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                delay(3000)
+                refreshTrigger++
+            }
         }
     }
 
     LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(16.dp),
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 32.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        item {
+        item(key = "troubleshoot_header") {
             Text(
                 text = "System Diagnostics",
                 style = MaterialTheme.typography.headlineMedium,
@@ -95,15 +97,15 @@ fun TroubleshootScreen(navController: NavHostController) {
                 text = "Use these checks to ensure your device is configured correctly for all PresentMate features.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(bottom = 16.dp)
+                modifier = Modifier.padding(bottom = 8.dp)
             )
         }
 
-        item { ActivityDiagnosticsCard(context, refreshTrigger) }
-        item { LocationDiagnosticsCard(context, refreshTrigger) }
-        item { NetworkDiagnosticsCard(context, refreshTrigger) }
-        item { NotificationDiagnosticsCard(context, refreshTrigger) }
-        item { BatteryDiagnosticsCard(context, refreshTrigger) }
+        item(key = "activity_diagnostics") { ActivityDiagnosticsCard(context, refreshTrigger) }
+        item(key = "location_diagnostics") { LocationDiagnosticsCard(context, refreshTrigger) }
+        item(key = "network_diagnostics") { NetworkDiagnosticsCard(context, refreshTrigger) }
+        item(key = "notification_diagnostics") { NotificationDiagnosticsCard(context, refreshTrigger) }
+        item(key = "battery_diagnostics") { BatteryDiagnosticsCard(context, refreshTrigger) }
     }
 }
 
@@ -184,7 +186,7 @@ fun DiagnosticRow(
                 )
             }
         }
-        
+
         if (!isPassed && errorMessage != null) {
             Text(
                 text = errorMessage,
@@ -193,7 +195,7 @@ fun DiagnosticRow(
                 modifier = Modifier.padding(start = 20.dp, top = 4.dp, bottom = 4.dp)
             )
         }
-        
+
         if (!isPassed && actionLabel != null && onActionClick != null) {
             Row(
                 modifier = Modifier
@@ -307,7 +309,7 @@ fun NetworkDiagnosticsCard(context: Context, trigger: Int) {
         val caps = connectivityManager?.getNetworkCapabilities(network)
         caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
     }
-    
+
     val googlePlayServicesAvailable = remember(trigger) {
         GoogleApiAvailability.getInstance().isGooglePlayServicesAvailable(context) == ConnectionResult.SUCCESS
     }
@@ -347,7 +349,7 @@ fun NotificationDiagnosticsCard(context: Context, trigger: Int) {
             true
         }
     }
-    
+
     val hasExactAlarmPermission = remember(trigger) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as android.app.AlarmManager
@@ -373,7 +375,7 @@ fun NotificationDiagnosticsCard(context: Context, trigger: Int) {
                 isPassed = hasExactAlarmPermission,
                 errorMessage = "Required for precise study reminders.",
                 actionLabel = "Allow Exact Alarms",
-                onActionClick = { 
+                onActionClick = {
                     val intent = Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM)
                     intent.data = Uri.parse("package:${context.packageName}")
                     try { context.startActivity(intent) } catch (e: Exception) { openAppSettings(context) }

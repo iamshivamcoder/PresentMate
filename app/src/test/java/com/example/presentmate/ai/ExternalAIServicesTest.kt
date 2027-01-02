@@ -86,4 +86,14 @@ class ExternalAIServicesTest {
         assertTrue(result.any { it.dateStr == "2023-10-17" })
         assertTrue(result.none { it.dateStr == "bad-date" })
     }
+
+    @Test
+    fun `geminiService public constructor defaults remain compatible`() {
+        val defaultService = GeminiService(apiKey = "placeholder")
+        val customService = GeminiService(apiKey = "placeholder", temperature = 0.3f, maxTokens = 4096)
+
+        assertEquals(null, defaultService.lastModelUsed)
+        assertEquals(null, customService.lastModelUsed)
+        assertEquals("gemini-helium", GeminiService.PRIMARY_MODEL)
+    }
 }

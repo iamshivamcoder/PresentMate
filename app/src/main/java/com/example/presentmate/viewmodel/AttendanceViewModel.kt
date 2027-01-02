@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.presentmate.data.StreakCalculator
+import com.example.presentmate.data.StreakPreferences
 import com.example.presentmate.data.StreakSnapshot
 import com.example.presentmate.db.AttendanceDao
 import com.example.presentmate.db.AttendanceRecord
@@ -17,11 +18,13 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import java.time.LocalDate
 import javax.inject.Inject
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -31,6 +34,12 @@ class AttendanceViewModel private constructor(
     private val appContext: Context?,
     @Suppress("UNUSED_PARAMETER") fromHilt: Boolean
 ) : ViewModel() {
+
+    private data class StreakState(
+        val snapshot: StreakSnapshot = StreakCalculator.calculate(emptyList()),
+        val coinBalance: Int = 0,
+        val streakFreezes: Int = 0
+    )
 
     @Inject
     constructor(
@@ -74,13 +83,58 @@ class AttendanceViewModel private constructor(
         .flatMapLatest { uid -> attendanceDao.getAllRecords(uid) }
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
-    val streakSnapshot: StateFlow<StreakSnapshot> = allRecords
-        .map { records -> StreakCalculator.calculate(records) }
+    private val streakState: StateFlow<StreakState> = combine(
+        authUidFlow,
+        allRecords,
+        StreakPreferences.revision
+    ) { uid, records, _ ->
+        val today = LocalDate.now()
+        val baseSnapshot = StreakCalculator.calculate(records, today = today)
+        val context = appContext
+        if (context != null) {
+            val qualifyingDates = baseSnapshot.dailyDurationsMinutes
+                .filterValues { it >= 1L }
+                .keys
+            val frozenDates = StreakPreferences.applyAutoFreezesIfNeeded(
+                context = context,
+                userId = uid,
+                qualifyingDates = qualifyingDates,
+                today = today
+            )
+            val snapshot = if (frozenDates.isNotEmpty()) {
+                StreakCalculator.calculate(records, today = today, frozenDates = frozenDates)
+            } else {
+                baseSnapshot
+            }
+            StreakState(
+                snapshot = snapshot,
+                coinBalance = StreakPreferences.computeCoinBalance(context, uid, snapshot),
+                streakFreezes = StreakPreferences.getStreakFreezes(context, uid)
+            )
+        } else {
+            StreakState(
+                snapshot = baseSnapshot,
+                coinBalance = baseSnapshot.dailyStudyCoins + baseSnapshot.milestoneCoins,
+                streakFreezes = 0
+            )
+        }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, StreakState())
+
+    val streakSnapshot: StateFlow<StreakSnapshot> = streakState
+        .map { it.snapshot }
         .stateIn(
             viewModelScope,
             SharingStarted.Eagerly,
             StreakCalculator.calculate(emptyList())
         )
+
+    val coinBalance: StateFlow<Int> = streakState
+        .map { it.coinBalance }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, 0)
+
+    val streakFreezes: StateFlow<Int> = streakState
+        .map { it.streakFreezes }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, 0)
 
     fun startSession(timestamp: Long = System.currentTimeMillis()) {
         viewModelScope.launch {

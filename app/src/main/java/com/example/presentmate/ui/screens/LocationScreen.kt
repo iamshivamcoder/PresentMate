@@ -1,10 +1,11 @@
 package com.example.presentmate.ui.screens
 
 import android.content.Intent
+import android.net.Uri
 import android.provider.Settings
 import android.view.HapticFeedbackConstants
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,10 +19,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.LocationOff
 import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -31,31 +35,36 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MaterialTheme.colorScheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavController
-import androidx.navigation.compose.rememberNavController
-import com.example.presentmate.data.SavedPlacesRepository
-import com.example.presentmate.db.PresentMateDatabase
 import com.example.presentmate.ui.components.common.AddGeofenceCard
 import com.example.presentmate.ui.components.common.AutomaticTrackingCard
 import com.example.presentmate.ui.components.common.CurrentStatusCard
 import com.example.presentmate.ui.components.common.ManageGeofencesCard
-import com.example.presentmate.utils.LocationUtils
+import com.example.presentmate.ui.theme.LocalIsVibrantTheme
+import com.example.presentmate.ui.theme.PresentMateVibrantGradients
 import com.example.presentmate.viewmodel.LocationViewModel
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -66,56 +75,69 @@ fun LocationScreen(
 ) {
     val context = LocalContext.current
     val view = LocalView.current
+    val lifecycleOwner = LocalLifecycleOwner.current
 
     val viewModel: LocationViewModel = viewModel(
         factory = LocationViewModel.provideFactory(context)
     )
 
     val isTrackingEnabled by viewModel.isTrackingEnabled.collectAsStateWithLifecycle()
+    val statusState by viewModel.statusState.collectAsStateWithLifecycle()
+    val snackbarHostState = remember { SnackbarHostState() }
 
-    // Location state management
-    val db = remember { PresentMateDatabase.getDatabase(context) }
-    val savedPlacesRepository = remember { SavedPlacesRepository(db.savedPlaceDao()) }
-    val savedPlaces by savedPlacesRepository.getAll().collectAsStateWithLifecycle(initialValue = emptyList())
+    // Refresh GPS and permissions whenever returning from Settings or map screens
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.refreshEnvironmentState()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
 
-    // Check if location services are enabled
-    val isLocationEnabled = LocationUtils.isLocationEnabled(context)
+    LaunchedEffect(statusState.errorMessage) {
+        val message = statusState.errorMessage ?: return@LaunchedEffect
+        snackbarHostState.showSnackbar(message)
+        viewModel.clearError()
+    }
 
-    // Get the latest selected location (most recently added)
-    val selectedLocation = savedPlaces.lastOrNull()?.let { org.osmdroid.util.GeoPoint(it.latitude, it.longitude) }
-    val selectedLocationName = savedPlaces.lastOrNull()?.name
+    val selectedPlace = statusState.selectedPlace
+    val selectedLocationName = selectedPlace?.name ?: statusState.selectedPlaceName
+    val hasSelectedLocation = selectedPlace != null || (statusState.selectedPlaceId != -1 && !selectedLocationName.isNullOrBlank())
 
-    val isVibrant = com.example.presentmate.ui.theme.LocalIsVibrantTheme.current
+    val isVibrant = LocalIsVibrantTheme.current
 
     Scaffold(
         modifier = modifier,
-        containerColor = if (isVibrant) androidx.compose.ui.graphics.Color.Transparent else colorScheme.background
+        containerColor = if (isVibrant) Color.Transparent else colorScheme.background,
+        snackbarHost = { SnackbarHost(snackbarHostState) }
     ) { paddingValues ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(paddingValues)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp),
+                .padding(horizontal = 16.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             // Show warning if location services are disabled
-            if (!isLocationEnabled) {
+            if (!statusState.isLocationEnabled) {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     colors = CardDefaults.cardColors(
                         containerColor = colorScheme.errorContainer
                     ),
-                    shape = androidx.compose.foundation.shape.RoundedCornerShape(16.dp)
+                    shape = RoundedCornerShape(16.dp)
                 ) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(16.dp)
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(
                                 imageVector = Icons.Default.LocationOff,
                                 contentDescription = null,
@@ -133,7 +155,7 @@ fun LocationScreen(
                         Text(
                             text = "Location services are required for automatic session tracking. Please enable in your device settings.",
                             style = MaterialTheme.typography.bodySmall,
-                            color = colorScheme.onErrorContainer.copy(alpha = 0.8f)
+                            color = colorScheme.onErrorContainer.copy(alpha = 0.85f)
                         )
                         Spacer(modifier = Modifier.height(12.dp))
                         Button(
@@ -144,14 +166,63 @@ fun LocationScreen(
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = colorScheme.error
                             ),
-                            shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp)
+                            shape = RoundedCornerShape(12.dp)
                         ) {
                             Text("Enable Location")
                         }
                     }
                 }
-
-                Spacer(modifier = Modifier.height(12.dp))
+            } else if (!statusState.hasRequiredLocationPermissions) {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(
+                        containerColor = colorScheme.secondaryContainer
+                    ),
+                    shape = RoundedCornerShape(16.dp)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Default.Warning,
+                                contentDescription = null,
+                                tint = colorScheme.onSecondaryContainer,
+                                modifier = Modifier.padding(end = 8.dp)
+                            )
+                            Text(
+                                text = if (!statusState.hasFineLocationPermission) {
+                                    "Location Permission Needed"
+                                } else {
+                                    "Background Location Needed"
+                                },
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colorScheme.onSecondaryContainer
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = "Set Location permission to \"Allow all the time\" so geofences can detect arrivals and exits in the background.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colorScheme.onSecondaryContainer.copy(alpha = 0.85f)
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Button(
+                            onClick = {
+                                val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                    data = Uri.fromParts("package", context.packageName, null)
+                                }
+                                context.startActivity(intent)
+                            },
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Text("Open App Settings")
+                        }
+                    }
+                }
             }
 
             // Automatic Session Tracking Card
@@ -164,18 +235,21 @@ fun LocationScreen(
                 modifier = Modifier.fillMaxWidth()
             )
 
-            Spacer(modifier = Modifier.height(8.dp))
-
             // Current Status Card
             CurrentStatusCard(
                 isTracking = isTrackingEnabled,
                 location = selectedLocationName ?: "No location selected",
+                hasLocationSelected = hasSelectedLocation,
+                isInsideArea = statusState.isInsideGeofence,
+                lastTransitionTimeMs = statusState.lastTransitionTimeMs,
+                isLocationEnabled = statusState.isLocationEnabled,
+                hasLocationPermissions = statusState.hasRequiredLocationPermissions,
                 modifier = Modifier.fillMaxWidth()
             )
 
             // Manage Geofences Card
             ManageGeofencesCard(
-                savedLocations = if (selectedLocation != null) 1 else 0,
+                savedLocations = statusState.savedPlaces.size,
                 onClick = {
                     view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                     navController.navigate("geofenceScreen")
@@ -183,8 +257,8 @@ fun LocationScreen(
                 modifier = Modifier.fillMaxWidth()
             )
 
-            // Add New Geofence Card
-            if (selectedLocation == null) {
+            // Add New or Change Geofence Card
+            if (!hasSelectedLocation) {
                 AddGeofenceCard(
                     onClick = {
                         view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
@@ -194,21 +268,27 @@ fun LocationScreen(
                 )
             } else {
                 Card(
+                    onClick = {
+                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        navController.navigate("locationPickerScreen")
+                    },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable {
-                            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                            navController.navigate("locationPickerScreen")
-                        }
                         .semantics { contentDescription = "Change selected location" },
+                    shape = RoundedCornerShape(16.dp),
+                    border = if (isVibrant) BorderStroke(1.dp, Color.White.copy(alpha = 0.08f)) else null,
                     colors = CardDefaults.cardColors(
-                        containerColor = colorScheme.primaryContainer.copy(alpha = 0.3f)
+                        containerColor = if (isVibrant) Color.Transparent else colorScheme.primaryContainer.copy(alpha = 0.3f)
                     ),
                     elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .then(
+                                if (isVibrant) Modifier.background(PresentMateVibrantGradients.cardBrush)
+                                else Modifier
+                            )
                             .padding(20.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -247,15 +327,14 @@ fun LocationScreen(
                         Spacer(modifier = Modifier.width(12.dp))
 
                         Icon(
-                            Icons.Default.LocationOn,
+                            imageVector = Icons.Rounded.ChevronRight,
                             contentDescription = null,
-                            tint = colorScheme.primary,
-                            modifier = Modifier.size(20.dp)
+                            tint = colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(28.dp)
                         )
                     }
                 }
             }
-
 
             Spacer(modifier = Modifier.height(80.dp))
         }
